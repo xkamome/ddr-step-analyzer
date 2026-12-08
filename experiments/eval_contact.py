@@ -34,7 +34,7 @@ def prepare_run(vid, pose):
     if pose == 'halpe':
         shutil.copy2(DATA / vid / 'pose.npz', d / 'pose.npz')
     else:
-        z = np.load(CACHE / vid / 'pose_rtmw.npz')
+        z = np.load(CACHE / vid / f'pose_{pose}.npz')     # rtmw，或 foot/ 實驗的 crophip、mp、fused…
         np.savez_compressed(d / 'pose.npz', t=z['t'], kpts=z['kpts'], scores=z['scores'], valid=z['valid'])
     return d
 
