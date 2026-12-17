@@ -12,24 +12,37 @@ import numpy as np
 from itertools import combinations
 
 CELL = 8          # 逐幀亮燈圖的縮小倍率（預覽解析度 / 8）
+GLOW_VER = 2      # 2: 紅、藍分開存（Fr 為 (N, 2, h, w)：[紅, 藍]）
+
+
+def load_frames(z):
+    """glow.npz → 每幀亮燈圖。新版 (N, 2, h, w)＝[紅, 藍]；舊版 (N, h, w) 紅藍混在一起。"""
+    if 'Fr_r' in z and 'Fr_b' in z:
+        return np.stack([z['Fr_r'], z['Fr_b']], 1)
+    return z['Fr']
 
 
 def glow_map(vid_dir: str | Path, M, orig_w: int, play=None):
-    """回傳 (F, scale, Fr)：F 亮燈頻率圖；Fr 每幀亮燈圖（每格 8×8 像素中亮的像素數，0–64）。
-    play：遊玩中的幀（其餘幀不累積、Fr 為 0）。"""
+    """回傳 (F, scale, Fr)：F 亮燈頻率圖（紅＋藍）；Fr 每幀亮燈圖 (N, 2, h, w)，
+    每格 8×8 像素中亮的像素數（0–64），第二維是 [紅, 藍]。
+    play：遊玩中的幀（其餘幀不累積、Fr 為 0）。
+    紅藍分開是因為斜角鏡頭下，被 ↑↓ 藍光照亮的腿常投影在 ←→ 的板上（12/10 Sulk 的 ← 亮燈
+    起點有 89% 和 ↑ 同時亮）；機台的 ←→ 與 ↑↓ 通常不同色，分色後就分得開（見 panel_lights）。"""
     vid_dir = Path(vid_dir)
     f = vid_dir / 'glow.npz'
     play = np.ones(len(M), bool) if play is None else np.asarray(play, bool)
     if f.exists():
         z = np.load(f)
-        if 'Fr' in z and len(z['Fr']) == len(M) and 'play' in z and np.array_equal(z['play'], play):
-            return z['F'], float(z['scale']), z['Fr']
+        if (int(z['ver']) if 'ver' in z else 1) == GLOW_VER and len(z['Fr_r']) == len(M) \
+                and 'play' in z and np.array_equal(z['play'], play):
+            return z['F'], float(z['scale']), load_frames(z)
     cap = cv2.VideoCapture(str(vid_dir / 'preview.mp4'))
     pw, ph = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
     s = pw / orig_w
     S = np.diag([s, s, 1.0]); Si = np.diag([1 / s, 1 / s, 1.0])
     C = np.zeros((ph, pw), np.float32)
-    Fr = np.zeros((len(M), ph // CELL, pw // CELL), np.uint8)
+    Fr = np.zeros((len(M), 2, ph // CELL, pw // CELL), np.uint8)
+    hh, ww = Fr.shape[2] * CELL, Fr.shape[3] * CELL
     i = 0
     while True:
         ok, fr = cap.read()
@@ -40,34 +53,82 @@ def glow_map(vid_dir: str | Path, M, orig_w: int, play=None):
             continue
         hsv = cv2.cvtColor(fr, cv2.COLOR_BGR2HSV)
         H, Sa, V = hsv[..., 0], hsv[..., 1], hsv[..., 2]
-        m = ((Sa > 140) & (V > 140) & ((H < 8) | (H > 172) | ((H > 100) & (H < 130)))).astype(np.uint8)
-        w = cv2.warpPerspective(m, S @ M[i] @ Si, (pw, ph), flags=cv2.INTER_NEAREST)
-        C += w
-        Fr[i] = (w[:Fr.shape[1] * CELL, :Fr.shape[2] * CELL]
-                 .reshape(Fr.shape[1], CELL, Fr.shape[2], CELL).sum((1, 3))).astype(np.uint8)
+        bright = (Sa > 140) & (V > 140)
+        for c, m in enumerate((bright & ((H < 8) | (H > 172)), bright & (H > 100) & (H < 130))):
+            w = cv2.warpPerspective(m.astype(np.uint8), S @ M[i] @ Si, (pw, ph), flags=cv2.INTER_NEAREST)
+            C += w
+            Fr[i, c] = (w[:hh, :ww].reshape(Fr.shape[2], CELL, Fr.shape[3], CELL).sum((1, 3))).astype(np.uint8)
         i += 1
     cap.release()
     F = C / max(int(play[:i].sum()), 1)
-    np.savez_compressed(f, F=F, scale=s, Fr=Fr, play=play)
+    np.savez_compressed(f, F=F, scale=s, Fr_r=Fr[:, 0], Fr_b=Fr[:, 1], play=play, ver=GLOW_VER)
     return F, s, Fr
 
 
-def panel_lights(Fr, s, Hinv):
-    """每幀四塊箭頭板區域內的亮燈比例 → {箭頭: (N,) 0–1（以該板 99 百分位正規化）}。
-    Hinv：踏板座標 → 參考幀影像（原始解析度）。"""
+def _panel_masks(shape, s, Hinv):
     from .analyze import ARROWS, _apply_h
-    h, w = Fr.shape[1:]
+    h, w = shape
     out = {}
     for k, (ax, ay) in ARROWS.items():
         e = 0.55
         quad = _apply_h(Hinv, [[ax - e, ay - e], [ax + e, ay - e], [ax + e, ay + e], [ax - e, ay + e]]) * s / CELL
         mask = np.zeros((h, w), np.uint8)
         cv2.fillPoly(mask, [np.round(quad).astype(np.int32)], 1)
-        if mask.sum() == 0:
-            out[k] = np.zeros(len(Fr)); continue
-        act = Fr[:, mask > 0].sum(1) / (64.0 * mask.sum())
-        peak = np.percentile(act, 99)
-        out[k] = np.clip(act / peak, 0, 1.5) if peak > 1e-3 else np.zeros(len(Fr))
+        out[k] = mask > 0
+    return out
+
+
+def _norm99(act):
+    peak = np.percentile(act, 99)
+    return np.clip(act / peak, 0, 1.5) if peak > 1e-3 else np.zeros(len(act))
+
+
+def panel_colors(raw, near=3, min_iso=3, share=0.75):
+    """每塊板自己的燈色：只看「別的板都沒亮」的亮燈起點（不會被別板的光污染），
+    紅色占比 ≥ share → 'r'、≤ 1-share → 'b'，否則（或樣本不足）→ None＝紅藍都算。
+    raw：{箭頭: (N, 2) 該板範圍內紅、藍亮像素比例}。回傳 ({箭頭: 'r'|'b'|None}, {箭頭: 紅色占比})。"""
+    mixed = {k: _norm99(v.sum(1)) for k, v in raw.items()}
+    colors, shares = {}, {}
+    for k, v in raw.items():
+        rs = []
+        for i, kk in light_onsets({k: mixed[k]}):
+            lo, hi = max(0, i - near), i + near + 1
+            if any(mixed[o][lo:hi].max() > 0.3 for o in mixed if o != k):
+                continue
+            seg = v[i:i + 4]
+            tot = seg.sum()
+            if tot > 0:
+                rs.append(seg[:, 0].sum() / tot)
+        if len(rs) >= min_iso:
+            r = float(np.median(rs))
+            shares[k] = round(r, 3)
+            colors[k] = 'r' if r >= share else 'b' if r <= 1 - share else None
+        else:
+            shares[k], colors[k] = None, None
+    return colors, shares
+
+
+def panel_lights(Fr, s, Hinv, info=None):
+    """每幀四塊箭頭板區域內的亮燈比例 → {箭頭: (N,) 0–1（以該板 99 百分位正規化）}。
+    Hinv：踏板座標 → 參考幀影像（原始解析度）。
+    Fr 為新版 (N, 2, h, w) 時，每塊板只算它自己的燈色（panel_colors），別板的異色光照到腿上
+    不會被當成這塊板亮；判斷不出燈色時紅藍都算（＝舊版）。info：傳入 dict 時寫入燈色診斷。"""
+    split = Fr.ndim == 4
+    masks = _panel_masks(Fr.shape[-2:], s, Hinv)
+    raw = {}
+    for k, mask in masks.items():
+        n = max(int(mask.sum()), 1)
+        if split:
+            raw[k] = Fr[:, :, mask].sum(2) / (64.0 * n)          # (N, 2)
+        else:
+            raw[k] = (Fr[:, mask].sum(1) / (64.0 * n))[:, None]  # (N, 1)
+    colors, shares = panel_colors(raw) if split else ({k: None for k in raw}, {k: None for k in raw})
+    out = {}
+    for k, v in raw.items():
+        c = colors[k]
+        out[k] = _norm99(v[:, 0] if c == 'r' else v[:, 1] if c == 'b' else v.sum(1))
+    if info is not None:
+        info.update(colors=colors, red_share=shares)
     return out
 
 

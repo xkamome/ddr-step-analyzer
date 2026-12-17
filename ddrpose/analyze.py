@@ -616,6 +616,15 @@ def heel_lift_series(X, S, shank, planted):
     return out
 
 
+def _orientation_suspect(colors):
+    """九宮格可能轉了 90 度：目前看過的機台（三個場地）都是 ←→ 藍、↑↓ 紅；若標成 ↑↓ 的兩格都亮藍、
+    ←→ 都亮紅，幾乎一定是 ↑↓ 與 ←→ 標反了（12/10 Sulk 的手動校正就是這樣）。只提醒，不自動改。"""
+    c = colors or {}
+    ud = {c.get(k) for k in 'UD'} - {None}
+    lr = {c.get(k) for k in 'LR'} - {None}
+    return ud == {'b'} and lr == {'r'}       # 判斷不出燈色的板不算反證
+
+
 def step_confidence(st, S, frame, foot):
     """踩法判斷的可信度：亮燈確認、腳部點信心、腳的朝向可量、腳跟指標一致、壓進板內的深度。"""
     j = LEG[foot]
@@ -627,6 +636,8 @@ def step_confidence(st, S, frame, foot):
     pts += 1 if st.get('_agree') else 0
     pts += 1 if (st.get('depth') or 0) >= 0.08 else 0
     pts -= 1 if st.get('from_light') else 0
+    if st.get('pose_far') or st.get('part') == '未碰到':
+        return 'low'                      # 板位有亮燈確認，但骨架上的腳不在那塊板：部位判斷不可信
     return 'high' if pts >= 4 else ('medium' if pts >= 2 else 'low')
 
 
@@ -785,6 +796,7 @@ def analyze(vid_dir: str | Path, calib: dict | None = None, _swap_all: bool = Fa
         c.update(heel_lift=h, yaw_ok=yaw_ok, agree=agree, pitch=pm, ank=am,
                  heel_up=bool(np.isfinite(h) and h > HEEL_UP_CM))
         c['heel'], c['toe'], c['ref'] = contact_ref(c, sole_h)
+        c['heel_flat'] = contact_ref({**c, 'heel_up': False}, sole_h)[0] if c['heel_up'] else c['heel']
 
     # 投影函式：影像地面點 → 踏板座標
     to_pad = None
@@ -864,6 +876,8 @@ def analyze(vid_dir: str | Path, calib: dict | None = None, _swap_all: bool = Fa
             st['heel_pad'] = [_r(q[1][0]), _r(q[1][1])]
             st['toe_pad'] = [_r(q[2][0]), _r(q[2][1])]
             if view['mode'] == 'homography':
+                hf = to_pad([c['heel_flat']])[0] + foot_off
+                st['_heel_flat_pad'] = [_r(hf[0]), _r(hf[1])]
                 st.update(classify_foot(q[1], q[2], *foot_ext, heel_up=hup))
             else:
                 x, y = p
@@ -882,6 +896,7 @@ def analyze(vid_dir: str | Path, calib: dict | None = None, _swap_all: bool = Fa
     #    （骨架的腳跟點通常比鞋跟內縮，用腳跟踩 ↓ 會判不到），自動校正時也微調九宮格；
     # 3) 以亮燈為準修正每步的板位，並補回「有亮燈、骨架卻沒偵測到落地」的步。
     lights, fit_info, n_light_only = None, None, 0
+    glow_info = {}
 
     def nearest_foot(fi, k, sym):
         """幀 fi 時離箭頭板 k 最近的腳 → (距離, 腳, 腳跟／腳尖踏板座標)；都算不出來回傳 None。"""
@@ -892,13 +907,30 @@ def analyze(vid_dir: str | Path, calib: dict | None = None, _swap_all: bool = Fa
             tp = drop(toe[side_][fi], side_, fi, sole_h)
             if np.isnan(hl).any() or np.isnan(tp).any():
                 continue
-            q = to_pad(_warp(Mot[[fi, fi]], np.array([hl, tp]))) + foot_off
+            hl0 = drop(heel[side_][fi], side_, fi, sole_h)
+            q = to_pad(_warp(Mot[[fi, fi, fi]], np.array([hl, tp, hl0]))) + foot_off
             foot = _foot_samples(q[0], q[1], *foot_ext)
             cx, cy = ARROWS[k]
             d = float(np.min(np.maximum(np.abs(foot[:, 0] - cx), np.abs(foot[:, 1] - cy))))
             if best is None or d < best[0]:
                 best = (d, side_, q)
         return best
+
+    def apply_target(st, target):
+        """以亮燈的板為準重新算腳在板上的位置與部位。腳跟被估成離地、但亮燈的板只有腳跟碰得到
+        → 以亮燈為準：腳跟其實踩著。這時腳跟要用「沒做抬腳補償」的投影重算（否則腳跟位置、
+        部位、抬腳高度三者互相矛盾；12/10 Sulk 有 24 筆）。"""
+        r = classify_foot(st['heel_pad'], st['toe_pad'], *foot_ext, target=target, heel_up=st.get('heel_up', False))
+        if r.pop('heel_conflict', False):
+            if st.get('_heel_flat_pad') is not None:
+                st['heel_pad'] = st['_heel_flat_pad']
+            r = classify_foot(st['heel_pad'], st['toe_pad'], *foot_ext, target=target, heel_up=False)
+            r.pop('heel_conflict', None)
+            st['heel_lift_raw'] = st.get('heel_lift')
+            st['heel_lift'] = 0.0
+            st['heel_up'] = False
+            st['_agree'] = False
+        st.update(r)
 
     def onset_step(fi, k, sym, side_, q, off, **flags):
         h_, yaw_ok, agree, pm_, am_ = heel_info(side_, fi, fi + 3, sym)
@@ -907,8 +939,9 @@ def analyze(vid_dir: str | Path, calib: dict | None = None, _swap_all: bool = Fa
                   img=[_r(v, 1) for v in (g[side_][fi] if np.isfinite(g[side_][fi]).all() else heel[side_][fi])],
                   heel_pad=[_r(q[0][0]), _r(q[0][1])], toe_pad=[_r(q[1][0]), _r(q[1][1])],
                   **flags, pose_panel=None,
-                  heel_lift=_r(h_, 1), heel_up=hup, _yaw_ok=yaw_ok, _agree=agree, _pitch=pm_, _ank=am_)
-        st.update(classify_foot(q[0], q[1], *foot_ext, target=sym, heel_up=hup))
+                  heel_lift=_r(h_, 1), heel_up=hup, _yaw_ok=yaw_ok, _agree=agree, _pitch=pm_, _ank=am_,
+                  _heel_flat_pad=[_r(q[2][0]), _r(q[2][1])])
+        apply_target(st, sym)
         return st
 
     def trim_overlap():
@@ -924,7 +957,7 @@ def analyze(vid_dir: str | Path, calib: dict | None = None, _swap_all: bool = Fa
     if use_lights and view['mode'] == 'homography' and (vid_dir / 'preview.mp4').exists():
         from .glow import glow_map, lit_at_step, light_onsets, panel_lights
         Fg, gs, Fr_glow = glow_map(vid_dir, Mot, meta['width'], play)
-        lights = panel_lights(Fr_glow, gs, np.linalg.inv(_h_from_points(pts)))
+        lights = panel_lights(Fr_glow, gs, np.linalg.inv(_h_from_points(pts)), glow_info)
         for st in steps:
             fp = [st['heel_pad'], st['toe_pad']] if st.get('heel_pad') and st['heel_pad'][0] is not None else None
             st['lit'] = lit_at_step(lights, st['frame'], fp)
@@ -953,21 +986,27 @@ def analyze(vid_dir: str | Path, calib: dict | None = None, _swap_all: bool = Fa
         for st in steps:
             st['pose_panel'] = st.get('panel')
             if st['lit'] and st.get('heel_pad') and st['heel_pad'][0] is not None:
-                st.update(classify_foot(st['heel_pad'], st['toe_pad'], *foot_ext, target=st['lit'],
-                                        heel_up=st.get('heel_up', False)))
+                apply_target(st, st['lit'])
         # 有亮燈但骨架沒抓到落地 → 補一步（歸給離那塊板最近的腳）
         for fi, k in light_onsets(lights):
             sym = ARROW_SYM[k]
             if any(st.get('lit') == sym and abs(st['frame'] - fi) <= 6 for st in steps):
                 continue
             best = nearest_foot(fi, k, sym)
-            if best is None or best[0] > 1.0:
+            if best is None:
                 continue
-            _, side_, q = best
+            # 兩腳都離那塊板 >1 格：以前直接丟掉，但亮燈（已分色、排除反光）比骨架可信，
+            # 步數以亮燈為準 → 保留，標 pose_far（腳別、部位都不可信）
+            d_, side_, q = best
             off = fi
             while off + 1 < n and lights[k][off + 1] > 0.2:
                 off += 1
-            steps.append(onset_step(fi, k, sym, side_, q, off, lit=sym, from_light=True))
+            flags = dict(lit=sym, from_light=True)
+            if d_ > 1.0:
+                if glow_info.get('colors', {}).get(k) is None:
+                    continue              # 這塊板沒分出燈色：可能是別板的光照到腿，照舊丟掉
+                flags['pose_far'] = True
+            steps.append(onset_step(fi, k, sym, side_, q, off, **flags))
             n_light_only += 1
         if stage == 0 and len(lit_idx) >= 20:  # (亮燈補步之後才算，樣本較多)
             # 每隻腳、每塊（亮燈）板各自的「踩平」基準：該組落地傾角的 20 百分位
@@ -1026,7 +1065,7 @@ def analyze(vid_dir: str | Path, calib: dict | None = None, _swap_all: bool = Fa
         if st.pop('heel_conflict', False):
             st['heel_up'] = False; st['_agree'] = False
         st['conf'] = step_confidence(st, S, min(st['frame'], n - 1), st['foot'])
-        for k in ('_yaw_ok', '_agree', '_pitch', '_ank'):
+        for k in ('_yaw_ok', '_agree', '_pitch', '_ank', '_heel_flat_pad'):
             st.pop(k, None)
 
     # ── 擺動期：抬腳高度 ──
@@ -1140,6 +1179,8 @@ def analyze(vid_dir: str | Path, calib: dict | None = None, _swap_all: bool = Fa
                         'grid': grid, 'foot_ext': list(foot_ext), 'fit': fit_info,
                         'sole_h': _r(sole_h, 1), 'foot_offset': [_r(foot_off[0]), _r(foot_off[1])],
                         'light_only_steps': n_light_only, 'model_only_steps': n_model_only,
+                        'light_colors': glow_info.get('colors'), 'light_red_share': glow_info.get('red_share'),
+                        'orientation_suspect': _orientation_suspect(glow_info.get('colors')),
                         'lights': use_lights, 'hidden_arms': sorted(hidden_arms), 'swap_feet': flip_feet},
         'frames': {
             't': [_r(v) for v in t],

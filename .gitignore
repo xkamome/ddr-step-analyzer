@@ -23,3 +23,7 @@ Thumbs.db
 # 秘密
 .env
 *credentials*
+
+# v2 標註（題目與答案含影片名稱、個人資料）
+experiments/v2/label/tasks/
+experiments/v2/label/labels/

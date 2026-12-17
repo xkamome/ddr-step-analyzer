@@ -14,7 +14,7 @@ import numpy as np
 from common import CACHE, DATA, LIT, RESULTS, save_json
 
 from ddrpose.analyze import _h_from_points
-from ddrpose.glow import light_onsets, panel_lights
+from ddrpose.glow import light_onsets, load_frames, panel_lights
 
 PANELS = 'LDUR'
 
@@ -32,7 +32,7 @@ def build(vid):
     a = json.loads((DATA / vid / 'analysis.json').read_text(encoding='utf-8'))
     pts = {k: np.asarray(v, float) for k, v in a['calibration']['points'].items() if k in PANELS}
     z = np.load(DATA / vid / 'glow.npz')
-    Fr, s = z['Fr'], float(z['scale'])
+    Fr, s = load_frames(z), float(z['scale'])
     lights = panel_lights(Fr, s, np.linalg.inv(_h_from_points(pts)))
     act = np.stack([lights[k] for k in PANELS], 1)
     ons = light_onsets(lights)
