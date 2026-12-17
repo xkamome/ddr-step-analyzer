@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import os
 import warnings
 from pathlib import Path
 
@@ -616,6 +617,12 @@ def heel_lift_series(X, S, shank, planted):
     return out
 
 
+# 腳別 Viterbi 的權重（實驗時可用環境變數 DDR_ASSIGN='{"trans": 0.5}' 覆寫）
+ASSIGN = dict(on=True, trans=0.3, contact=0.5, geo_far=4.0, geo_lin=0.3, frames=[0, 1, 2], keep=0.0)
+if os.environ.get('DDR_ASSIGN'):
+    ASSIGN.update(json.loads(os.environ['DDR_ASSIGN']))
+
+
 def _orientation_suspect(colors):
     """九宮格可能轉了 90 度：目前看過的機台（三個場地）都是 ←→ 藍、↑↓ 紅；若標成 ↑↓ 的兩格都亮藍、
     ←→ 都亮紅，幾乎一定是 ↑↓ 與 ←→ 標反了（12/10 Sulk 的手動校正就是這樣）。只提醒，不自動改。"""
@@ -895,26 +902,97 @@ def analyze(vid_dir: str | Path, calib: dict | None = None, _swap_all: bool = Fa
     # 1) 每步找出剛亮起的箭頭板（lit）；2) 用這些「標準答案」校正腳的有效長度
     #    （骨架的腳跟點通常比鞋跟內縮，用腳跟踩 ↓ 會判不到），自動校正時也微調九宮格；
     # 3) 以亮燈為準修正每步的板位，並補回「有亮燈、骨架卻沒偵測到落地」的步。
-    lights, fit_info, n_light_only = None, None, 0
+    lights, fit_info, n_light_only, n_reassigned = None, None, 0, 0
     glow_info = {}
+
+    def foot_geom(fi, k, sym, side_):
+        """幀 fi 時腳 side_ 離箭頭板 k 的距離（腳上取樣點到板中心的 Chebyshev 距離，≤0.5＝在板上）
+        → (距離, 腳跟／腳尖／腳跟（不補抬腳）踏板座標)；算不出來回傳 None。"""
+        h_ = heel_info(side_, fi, fi + 3, sym)[0]
+        hl = drop(heel_ground(side_, fi, h_), side_, fi, sole_h)
+        tp = drop(toe[side_][fi], side_, fi, sole_h)
+        if np.isnan(hl).any() or np.isnan(tp).any():
+            return None
+        hl0 = drop(heel[side_][fi], side_, fi, sole_h)
+        q = to_pad(_warp(Mot[[fi, fi, fi]], np.array([hl, tp, hl0]))) + foot_off
+        foot = _foot_samples(q[0], q[1], *foot_ext)
+        cx, cy = ARROWS[k]
+        return float(np.min(np.maximum(np.abs(foot[:, 0] - cx), np.abs(foot[:, 1] - cy)))), q
 
     def nearest_foot(fi, k, sym):
         """幀 fi 時離箭頭板 k 最近的腳 → (距離, 腳, 腳跟／腳尖踏板座標)；都算不出來回傳 None。"""
         best = None
         for side_ in LEG:
-            h_ = heel_info(side_, fi, fi + 3, sym)[0]
-            hl = drop(heel_ground(side_, fi, h_), side_, fi, sole_h)
-            tp = drop(toe[side_][fi], side_, fi, sole_h)
-            if np.isnan(hl).any() or np.isnan(tp).any():
-                continue
-            hl0 = drop(heel[side_][fi], side_, fi, sole_h)
-            q = to_pad(_warp(Mot[[fi, fi, fi]], np.array([hl, tp, hl0]))) + foot_off
-            foot = _foot_samples(q[0], q[1], *foot_ext)
-            cx, cy = ARROWS[k]
-            d = float(np.min(np.maximum(np.abs(foot[:, 0] - cx), np.abs(foot[:, 1] - cy))))
-            if best is None or d < best[0]:
-                best = (d, side_, q)
+            r_ = foot_geom(fi, k, sym, side_)
+            if r_ is not None and (best is None or r_[0] < best[0]):
+                best = (r_[0], side_, r_[1])
         return best
+
+    def assign_feet():
+        """整首歌一起決定每個亮燈步是哪隻腳（取代逐步「當下最近的腳」）。Viterbi，每步兩個狀態（L/R）：
+        - 幾何：落地後 0–2 幀，這隻腳離亮燈板多遠（在板上＝0）；骨架自己偵測到這隻腳落地＝加分
+        - 前後步：同時亮的兩板（≤ 2 幀）幾乎一定是兩隻腳；快速連踩不同板（< 0.3 秒）通常換腳；
+          同一板連踩（jack）不罰。
+        回傳換了腳的步數。"""
+        ev = sorted([st for st in steps if st.get('lit')], key=lambda st: st['frame'])
+        if len(ev) < 2 or not ASSIGN['on']:
+            return 0
+        sym2k = {v: k for k, v in ARROW_SYM.items()}
+        geo = np.zeros((len(ev), 2))
+        for i, st in enumerate(ev):
+            k = sym2k[st['lit']]
+            for j, side_ in enumerate(LEG):
+                ds = [r_[0] for r_ in (foot_geom(min(st['frame'] + o, n - 1), k, st['lit'], side_)
+                                       for o in ASSIGN['frames']) if r_ is not None]
+                geo[i, j] = (ASSIGN['geo_far'] * max(np.median(ds) - 0.5, 0) + ASSIGN['geo_lin'] * np.median(ds)) \
+                    if ds else 2.0
+                if not st.get('from_light') and st['foot'] == side_:
+                    geo[i, j] -= ASSIGN['contact']
+                if st['foot'] == side_:
+                    geo[i, j] -= ASSIGN['keep']      # 偏向原本的判斷
+        sides = list(LEG)
+        sim = max(2, int(round(0.034 * fps)))
+
+        def trans(a, b, same):
+            dt = (b['frame'] - a['frame']) / fps
+            if same:
+                if b['frame'] - a['frame'] <= sim:
+                    return 3.0                       # 一隻腳同時踩兩板（bracket）少見
+                if a['lit'] == b['lit']:
+                    return 0.0                       # jack
+                return 2.0 if dt < 0.15 else 1.0 if dt < 0.3 else 0.3 if dt < 0.6 else 0.0
+            if a['lit'] == b['lit'] and b['frame'] - a['frame'] > sim and dt < 0.2:
+                return 0.5                           # 同板快速換腳（footswitch）
+            return 0.0
+        m = len(ev)
+        cost = np.zeros((m, 2)); back = np.zeros((m, 2), int)
+        cost[0] = geo[0]
+        for i in range(1, m):
+            for b in (0, 1):
+                c = [cost[i - 1, a] + ASSIGN['trans'] * trans(ev[i - 1], ev[i], a == b) for a in (0, 1)]
+                back[i, b] = int(np.argmin(c)); cost[i, b] = min(c) + geo[i, b]
+        path = np.zeros(m, int); path[-1] = int(np.argmin(cost[-1]))
+        for i in range(m - 1, 0, -1):
+            path[i - 1] = back[i, path[i]]
+        changed = 0
+        for i, st in enumerate(ev):
+            side_ = sides[path[i]]
+            if side_ == st['foot']:
+                continue
+            k = sym2k[st['lit']]
+            r_ = foot_geom(st['frame'], k, st['lit'], side_)
+            if r_ is None:
+                continue
+            fi = st['frame']; off = fi
+            while off + 1 < n and lights[k][off + 1] > 0.2:
+                off += 1
+            new = onset_step(fi, k, st['lit'], side_, r_[1], off, lit=st['lit'],
+                             from_light=bool(st.get('from_light')), reassigned=True)
+            if r_[0] > 1.0:
+                new['pose_far'] = True
+            st.clear(); st.update(new)
+            changed += 1
+        return changed
 
     def apply_target(st, target):
         """以亮燈的板為準重新算腳在板上的位置與部位。腳跟被估成離地、但亮燈的板只有腳跟碰得到
@@ -1008,6 +1086,7 @@ def analyze(vid_dir: str | Path, calib: dict | None = None, _swap_all: bool = Fa
                 flags['pose_far'] = True
             steps.append(onset_step(fi, k, sym, side_, q, off, **flags))
             n_light_only += 1
+        n_reassigned = assign_feet()
         if stage == 0 and len(lit_idx) >= 20:  # (亮燈補步之後才算，樣本較多)
             # 每隻腳、每塊（亮燈）板各自的「踩平」基準：該組落地傾角的 20 百分位
             groups = {}
@@ -1179,6 +1258,7 @@ def analyze(vid_dir: str | Path, calib: dict | None = None, _swap_all: bool = Fa
                         'grid': grid, 'foot_ext': list(foot_ext), 'fit': fit_info,
                         'sole_h': _r(sole_h, 1), 'foot_offset': [_r(foot_off[0]), _r(foot_off[1])],
                         'light_only_steps': n_light_only, 'model_only_steps': n_model_only,
+                        'reassigned_steps': n_reassigned,
                         'light_colors': glow_info.get('colors'), 'light_red_share': glow_info.get('red_share'),
                         'orientation_suspect': _orientation_suspect(glow_info.get('colors')),
                         'lights': use_lights, 'hidden_arms': sorted(hidden_arms), 'swap_feet': flip_feet},

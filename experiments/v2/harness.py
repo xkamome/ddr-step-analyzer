@@ -18,7 +18,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from common import CACHE, DATA, LIT, ROOT, load_json  # noqa: E402
 
-V2_EXTRA = ['2026-12-10_01_Sulk_ESP14_PFC_footcam']
+V2_EXTRA = ['2026-12-10_01_Sulk_ESP14_PFC_footcam', '2026-12-14_ButterflyTwist_CSP17_994770_FC_footcam']
 FILES = ('meta.json', 'pose.npz', 'motion.npz', 'vertical.json', 'glow.npz', 'preview.mp4', 'background.jpg')
 PROD_PY = Path(__import__('os').environ['LOCALAPPDATA']) / 'ddr-pose' / 'venv' / 'Scripts' / 'python.exe'
 
