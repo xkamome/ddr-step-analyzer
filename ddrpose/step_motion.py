@@ -58,14 +58,23 @@ def measure(steps, fps, t, speed, heel, toe, foot_pad, S_loc, shank_cm, max_swin
                     k -= 1
                 take = k
                 m['kind'] = 'jack' if jack else 'move'
-                # 著地＝最後一段移動的速度峰值之後，第一次降到 MOVE 以下（亮燈常比著地晚幾幀）
+                # 著地：用位置判斷（速度是 7 幀平滑後的，會比實際停下晚 2–3 幀）。
+                # 落地後的位置＝亮燈後 0–2 幀腳掌中心的中位數；從速度峰值往後，第一次進到它 0.12 小腿長內＝著地。
                 hi_ = min(n - 1, a + int(0.15 * fps))
                 pkv = take + int(np.argmax(v[take:a + 1]))
+                C = (heel[s] + toe[s]) / 2
+                plant = np.nanmedian(C[a:min(n, a + 3)], 0)
                 td = pkv
-                while td < hi_ and v[td] >= MOVE:
-                    td += 1
+                if np.isfinite(plant).all():
+                    tol = 0.12 * S_loc[s][a]
+                    while td < hi_ and not (np.linalg.norm(C[td] - plant) < tol):
+                        td += 1
+                else:
+                    while td < hi_ and v[td] >= MOVE:
+                        td += 1
             m['lit_lag_ms'] = _r((a - td) / fps * 1000, 0)
-            seg = np.arange(take, max(td, take + 1) + 1)
+            # 抬腳高度、路徑的基準線取到「站穩」（著地與亮燈較晚者），著地那幀腳可能還沒完全踩平
+            seg = np.arange(take, max(td, a, take + 1) + 1)
             if len(seg) < 2:
                 m['flags'].append('too_short')
                 st['motion'] = m
