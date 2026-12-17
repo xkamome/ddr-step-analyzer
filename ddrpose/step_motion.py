@@ -51,13 +51,21 @@ def measure(steps, fps, t, speed, heel, toe, foot_pad, S_loc, shank_cm, max_swin
                     continue
                 # 同一板連踩（jack）：腳本來就在板上，只量原地抬了多少
                 take = max(lo, a - int(0.25 * fps))
-                m['kind'] = 'jack'
+                m['kind'] = 'jack_still'           # 看不到抬腳：不進 swings（抬腳高度≈0 會拉低平均）
+                td = a
             else:
                 while k > lo and v[k - 1] >= STILL:
                     k -= 1
                 take = k
                 m['kind'] = 'jack' if jack else 'move'
-            seg = np.arange(take, a + 1)
+                # 著地＝最後一段移動的速度峰值之後，第一次降到 MOVE 以下（亮燈常比著地晚幾幀）
+                hi_ = min(n - 1, a + int(0.15 * fps))
+                pkv = take + int(np.argmax(v[take:a + 1]))
+                td = pkv
+                while td < hi_ and v[td] >= MOVE:
+                    td += 1
+            m['lit_lag_ms'] = _r((a - td) / fps * 1000, 0)
+            seg = np.arange(take, max(td, take + 1) + 1)
             if len(seg) < 2:
                 m['flags'].append('too_short')
                 st['motion'] = m
@@ -87,23 +95,24 @@ def measure(steps, fps, t, speed, heel, toe, foot_pad, S_loc, shank_cm, max_swin
                 else:
                     lat = float(np.max(np.linalg.norm(Q - Q[0], axis=1)))
             # 落地後站穩：腳速連續 3 幀 < STILL
-            e = a
-            lim = min(n - 3, a + int(0.4 * fps))
+            e = td
+            lim = min(n - 3, td + int(0.4 * fps))
             while e < lim and not (v[e:e + 3] < STILL).all():
                 e += 1
-            settle = (e - a) / fps if e < lim else None
+            settle = (e - td) / fps if e < lim else None
             slide = None
-            if settle is not None and not np.isnan(foot_pad[s][[a, e]]).any():
-                slide = float(np.linalg.norm(foot_pad[s][e] - foot_pad[s][a]))
-            m.update(valid=True, takeoff_frame=int(take), landing_frame=int(a),
-                     swing_ms=_r((a - take) / fps * 1000, 0), lift_peak_frame=pk,
+            if settle is not None and not np.isnan(foot_pad[s][[td, e]]).any():
+                slide = float(np.linalg.norm(foot_pad[s][e] - foot_pad[s][td]))
+            m.update(valid=True, takeoff_frame=int(take), landing_frame=int(td), lit_frame=int(a),
+                     swing_ms=_r((td - take) / fps * 1000, 0), lift_peak_frame=pk,
                      lift_cm_est=_r(lift_rel * shank_cm, 1), lift_rel=_r(lift_rel),
                      path_est=_r(path), direct=_r(direct),
                      extra_est=_r(None if path is None else path - direct),
                      lateral_est=_r(lat), peak_speed=_r(float(v[seg].max()), 2),
                      settle_ms=_r(None if settle is None else settle * 1000, 0), slide=_r(slide))
             st['motion'] = m
-            swings.append(dict(foot=s, t0=_r(t[take]), t1=_r(t[a]), lift=_r(lift_rel), lift_cm=m['lift_cm_est']))
+            if m['kind'] != 'jack_still':
+                swings.append(dict(foot=s, t0=_r(t[take]), t1=_r(t[td]), lift=_r(lift_rel), lift_cm=m['lift_cm_est']))
     _flag_outliers(steps)
     return swings
 

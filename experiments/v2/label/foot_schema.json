@@ -1,0 +1,13 @@
+{
+  "type": "object", "additionalProperties": false, "required": ["items"],
+  "properties": {"items": {"type": "array", "items": {
+    "type": "object", "additionalProperties": false,
+    "required": ["image", "touchdown_tile", "landing", "heel_down_after", "confidence", "note"],
+    "properties": {
+      "image": {"type": "string"},
+      "touchdown_tile": {"type": "string", "enum": ["-6", "-5", "-4", "-3", "-2", "-1", "+0", "+1", "none"]},
+      "landing": {"type": "string", "enum": ["toe_down", "level", "heel_down", "?"]},
+      "heel_down_after": {"type": "string", "enum": ["yes", "no", "?"]},
+      "confidence": {"type": "string", "enum": ["high", "medium", "low"]},
+      "note": {"type": "string"}}}}}
+}
