@@ -290,7 +290,7 @@ function drawOverlay() {
       const a = M.f([h[0] - fe[0] * v[0], h[1] - fe[0] * v[1]]), b = M.f([tp[0] + fe[1] * v[0], tp[1] + fe[1] * v[1]]);
       const st = stepAt(s, i);
       g.strokeStyle = COL[s]; g.lineWidth = 5; g.globalAlpha = 0.45; g.lineCap = 'round';
-      if (st && st.heel_up) g.setLineDash([6, 5]);
+      // 腳跟離地不再顯示（見 analyze.py 說明）
       g.beginPath(); g.moveTo(...a); g.lineTo(...b); g.stroke(); g.globalAlpha = 1; g.setLineDash([]);
     }
   }
@@ -432,7 +432,7 @@ function drawFootOnPad(g, P, st, col, width, alpha) {
   const h = P(he[0] ?? 0, he[1]), q = P(te[0] ?? 0, te[1]), m = [(h[0] + q[0]) / 2, (h[1] + q[1]) / 2];
   g.strokeStyle = col; g.lineWidth = width; g.lineCap = 'round'; g.globalAlpha = alpha;
   // 腳跟離地：後半段畫虛線
-  g.setLineDash(st.heel_up ? [4, 4] : []);
+  g.setLineDash([]);
   g.beginPath(); g.moveTo(...h); g.lineTo(...m); g.stroke(); g.setLineDash([]);
   g.beginPath(); g.moveTo(...m); g.lineTo(...q); g.stroke(); g.globalAlpha = 1;
 }
@@ -507,7 +507,7 @@ function drawPad() {
     seqSteps.forEach((s, n) => {
       if (!s.heel_pad || s.heel_pad[0] == null) return;
       const pose = footPose(s, A.shoeLen);
-      drawShoe(g, PF, pose, s.foot, A.shoeLen, { alpha: 0.45, heelUp: s.heel_up, outline: 'rgba(255,255,255,.5)' });
+      drawShoe(g, PF, pose, s.foot, A.shoeLen, { alpha: 0.45, heelUp: false, outline: 'rgba(255,255,255,.5)' });
       const [x, y] = PF(pose.cx, pose.cy);
       g.fillStyle = '#fff'; g.font = 'bold 11px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
       g.fillText(String(n + 1), x, y);
@@ -533,7 +533,7 @@ function drawPad() {
     const pose = A.track[s][i]; if (!pose) continue;
     const planted = pose.air === 0 && !pose.idle;
     drawShoe(g, PF, pose, s, A.shoeLen, { alpha: planted ? 0.9 : 0.35 + 0.25 * (1 - pose.air),
-      heelUp: planted && pose.s.heel_up, dashed: !planted, outline: planted ? '#fff' : COL[s] });
+      heelUp: false, dashed: !planted, outline: planted ? '#fff' : COL[s] });
     const st = planted ? pose.s : null;
     if (st && st.pad && st.pad[0] != null && st.part && st.part !== '未碰到') {
       const c = PF(st.pad[0], st.pad[1]); g.strokeStyle = '#fff'; g.lineWidth = 2;
@@ -662,7 +662,6 @@ function drawCharts() {
           const xa = Math.max(L, X(st.t)), xb = Math.min(w - Rm, X(te));
           g.globalAlpha = st.from_light ? 0.6 : 1;
           g.fillRect(xa, top + rh * r + 2, Math.max(2, xb - xa), rh - 4); g.globalAlpha = 1;
-          if (st.heel_up) { g.fillStyle = '#fff'; g.fillRect(xa, top + rh * r + 2, Math.max(2, xb - xa), 2); }
           if (xb - xa > 12) { g.fillStyle = '#0b0d12'; g.textAlign = 'center'; g.fillText(tv(st.panel)?.[0] || '', (xa + xb) / 2, top + rh * r + rh / 2); }
         }
       });
@@ -689,7 +688,6 @@ function drawNow() {
     let txt = t('now.moving');
     if (st) {
       txt = `${t('now.planted')} <b>${esc(tv(st.panel) || '-')}</b>` + (st.part ? t('paren', { x: esc(tv(st.part)) }) : '') + (st.lit ? t('now.lit') : '');
-      if (st.heel_lift != null) txt += t('p.sep') + (st.heel_up ? t('now.heelUp', { h: st.heel_lift }) : t('now.heelDown'));
       if (st.conf) txt += t('p.sep') + t('now.conf', { c: t('conf.' + st.conf) });
     }
     parts.push(`${t('foot.' + s)}${t('p.colon')}${txt}`);
@@ -722,7 +720,7 @@ function renderEvents() {
   html += '<div class="evlist">' + E.map((e, n) => {
     const causes = e.causes.length ? e.causes.map(c => `<span class="chip">${t('ev.c.' + c)}</span>`).join('') : `<span class="chip dim">${t('ev.noCause')}</span>`;
     const pnl = p => (!p || /^[←↓↑→]$/.test(p) ? p || '' : ' ' + tv(p));     // 箭頭直接接在左右後面，其他（中央、角落）空一格
-    const seq = e.seq.map(s => `<span class="sq ${s.foot}">${s.foot === 'L' ? t('short.L') : t('short.R')}${esc(pnl(s.panel))}${s.heel_up ? '˄' : ''}</span>`).join('');
+    const seq = e.seq.map(s => `<span class="sq ${s.foot}">${s.foot === 'L' ? t('short.L') : t('short.R')}${esc(pnl(s.panel))}</span>`).join('');
     const sel = S.ev && S.ev.frame === e.frame ? ' sel' : '';
     return `<div class="evrow${sel}" data-k="${n}">
       <div class="evh"><b>#${n + 1}</b> ${fmt(e.t)}　${dirTxt(e.dir === 'pos' ? AN.pos : AN.neg)} <b>${e.dev_cm} cm</b>　<span class="dim">${t('ev.type.' + e.type)}</span></div>
@@ -765,7 +763,7 @@ function renderMetrics() {
     [t('m.comCenter'), M.com_center_pct, ' %'], [t('m.events'), M.events, t('u.events')],
     [t('m.bounce'), M.bounce_pct, t('u.pctLeg')], [t('m.liftMed'), M.lift_cm_median, ' cm'], [t('m.liftP90'), M.lift_cm_p90, ' cm'],
     [t('m.liftL'), M.lift_cm_L, ' cm'], [t('m.liftR'), M.lift_cm_R, ' cm'], [t('m.knee'), M.knee_stance_deg, '°'],
-    [t('m.heelUp'), M.heel_up_pct, ' %'], [t('m.edge'), M.edge_pct, ' %'], [t('m.off'), M.offpanel_pct, ' %'],
+    [t('m.edge'), M.edge_pct, ' %'], [t('m.off'), M.offpanel_pct, ' %'],
   ].filter(r => r[1] != null);
   let html = '<table>' + rows.map(([k, v, u]) => `<tr><td>${k}</td><td>${esc(v)}${u}</td></tr>`).join('') + '</table>';
   if (M.hand_hold) html += `<p class="note">${t('m.hold', { l: M.hand_hold.L ?? '-', r: M.hand_hold.R ?? '-' })}</p>`;

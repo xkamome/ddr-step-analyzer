@@ -1426,30 +1426,9 @@ def _heel_and_event_advice(M, A, steps, events, ev_stats, axis):
     # 腳跟離地（只算中／高信心）
     conf = [s for s in steps if s.get('conf') in ('high', 'medium') and s.get('heel_lift') is not None]
     M['conf_counts'] = {c: sum(1 for s in steps if s.get('conf') == c) for c in ('high', 'medium', 'low')}
-    if len(conf) >= 20:
-        per = {}
-        for s in conf:
-            k = s.get('panel')
-            if k in ARROW_SYM.values():
-                per.setdefault(k, []).append(s['heel_up'])
-        M['heel_up_pct'] = _r(100 * np.mean([s['heel_up'] for s in conf]), 1)
-        M['heel_up_by_arrow'] = {k: dict(n=len(v), pct=_r(100 * np.mean(v), 1)) for k, v in per.items() if len(v) >= 5}
-        flat = [k for k, v in M['heel_up_by_arrow'].items() if v['pct'] < 30]
-        txt = ' '.join(f"{k} {v['pct']:.0f}%" for k, v in M['heel_up_by_arrow'].items())
-        p = M['heel_up_pct']
-        _adv(A, '踩點', 'info',
-             ('腳跟離地（踮腳踩）比例', 'かかとが浮いている割合（前足部で踏む）', 'Heel up (stepping with the front of the foot)'),
-             (f'可信的 {len(conf)} 步中，{p:.0f}% 落地時腳跟離地超過 {HEEL_UP_CM} cm；各箭頭：{txt}。',
-              f'信頼できる {len(conf)} 歩のうち {p:.0f}% は、着地時にかかとが {HEEL_UP_CM} cm 以上浮いていました。矢印別：{txt}。',
-              f'Of {len(conf)} reliable steps, {p:.0f}% landed with the heel more than {HEEL_UP_CM} cm off the panel. By arrow: {txt}.'),
-             ('高密度時用前腳掌踩（腳跟不落地）比較快、也比較不震；'
-              + (f'{"、".join(flat)} 大多整隻腳踩平，這幾個方向可以試著只用前腳掌點板。' if flat else '各方向都有用前腳掌踩，維持即可。'),
-              '高密度では前足部で踏む（かかとを下ろさない）方が速く、衝撃も少なくなります。'
-              + (f'{"・".join(flat)} はほとんど足裏全体で踏んでいるので、前足部だけでパネルをタッチするよう試してみましょう。'
-                 if flat else 'どの方向も前足部で踏めているので、この調子で。'),
-              'In dense streams, stepping with the front of your foot (heel stays up) is faster and easier on your body. '
-              + (f'You step on {", ".join(flat)} mostly with the whole foot. Try to tap these panels with only the front of your foot.'
-                 if flat else 'You already use the front of your foot on every arrow. Keep it up.')))
+    # 「腳跟離地（踮腳）」不再對使用者報告：2026-12-17 看圖驗證（使用者＋Astra）腳跟其實都有踩下去，
+    # 只是不一定壓在板的感應區上；2D 腳掌傾角量到的不是腳跟高度。heel_up 仍保留給內部定位腳的位置用
+    # （拿掉會讓兩台鏡頭的腳別一致率從 95.5% 掉到 93.7%）。
     # 重心事件
     if events:
         M['events'] = len(events)
