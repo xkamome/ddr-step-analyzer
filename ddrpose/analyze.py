@@ -677,6 +677,12 @@ def analyze(vid_dir: str | Path, calib: dict | None = None, _swap_all: bool = Fa
     S = np.where(play[:, None], S, 0.0)
     K, S, swapped = fix_left_right(K, S, valid)
     X, rel = prep_keypoints(K, S, valid)
+    # 顯示用骨架另外做（2026-12 v2 第四階段）：去跳點後重新補值。量測軌不去跳點——去了會讓兩台鏡頭的
+    # 腳別一致率 95.5% → 93.5%（跳點常是快速擺腳的真實位置）。環境變數 DDR_SKEL=0 可關（實驗比較用）。
+    skel_on = os.environ.get('DDR_SKEL', '1') != '0'
+    if skel_on:
+        from .kinematic_filter import despike
+        X_disp0, rel_disp = prep_keypoints(K, despike(K, S, valid, fps)[0], valid)
 
     shank = {s: np.linalg.norm(X[:, j['knee']] - X[:, j['ankle']], axis=1) for s, j in LEG.items()}
     thigh = {s: np.linalg.norm(X[:, j['hip']] - X[:, j['knee']], axis=1) for s, j in LEG.items()}
@@ -1180,6 +1186,13 @@ def analyze(vid_dir: str | Path, calib: dict | None = None, _swap_all: bool = Fa
     from .step_motion import measure as _step_motion
     swings = _step_motion(steps, fps, t, speed, heel, toe, foot_pad, S_loc, SHANK_CM)
 
+    # 顯示用骨架：速度自適應平滑＋著地軟鎖定（不影響上面的量測）
+    X_disp, rel_out = X, rel
+    if skel_on:
+        from .kinematic_filter import adaptive_smooth, contact_lock
+        X_disp = contact_lock(adaptive_smooth(X_disp0, fps), steps, fps)
+        rel_out = rel_disp
+
     # ── 膝蓋角度（2D） ──
     knee = {}
     for s, j in LEG.items():
@@ -1253,7 +1266,7 @@ def analyze(vid_dir: str | Path, calib: dict | None = None, _swap_all: bool = Fa
                         'lights': use_lights, 'hidden_arms': sorted(hidden_arms), 'swap_feet': flip_feet},
         'frames': {
             't': [_r(v) for v in t],
-            'kpts': np.round(np.nan_to_num(np.where(rel[..., None], X, np.nan), nan=-1), 1).tolist(),
+            'kpts': np.round(np.nan_to_num(np.where(rel_out[..., None], X_disp, np.nan), nan=-1), 1).tolist(),
             'score': np.round(S, 2).tolist(),
             'com': _pts(com), 'com_ground': _pts(com_g), 'com_pad': _pts(com_pad),
             'com_obs': [_r(v) for v in com_obs], 'com_rel': [_r(v) for v in com_rel],
