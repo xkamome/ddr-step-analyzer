@@ -646,6 +646,8 @@ def analyze(vid_dir: str | Path, calib: dict | None = None, _swap_all: bool = Fa
     # 不用亮燈找板位、也不以亮燈修正板位；hidden_arms → 不在畫面裡的手（骨架點是模型猜的）
     use_lights = (calib or {}).get('lights', True) is not False
     hidden_arms = {s for s in (calib or {}).get('hidden_arms', []) if s in LEG}
+    # swap_feet → 自動判斷的左右腳反過來用（正面拍時模型常把左右腳認反，自動檢查又分不出來的時候）
+    flip_feet = bool((calib or {}).get('swap_feet'))
     K_raw, S_raw, valid_raw = K.copy(), S.copy(), valid.copy()   # 學習式落地判定用（和訓練時同樣的輸入）
 
     if _swap_all:
@@ -800,7 +802,7 @@ def analyze(vid_dir: str | Path, calib: dict | None = None, _swap_all: bool = Fa
         # 全域左右檢查：左腳落點平均應在踏板左側
         xs = {s: np.median(_apply_h(H, np.array([c['ref'] for c in contacts if c['foot'] == s])), 0)[0]
               for s in LEG if any(c['foot'] == s for c in contacts)}
-        if len(xs) == 2 and xs['L'] > xs['R'] and not _swap_all:
+        if len(xs) == 2 and (xs['L'] > xs['R']) != flip_feet and not _swap_all:
             return analyze(vid_dir, calib, _swap_all=True)
     elif view['mode'] == 'side':
         cam_near = 'R' if f[0] > 0 else 'L'   # 玩家面向畫面右側 → 鏡頭在玩家右邊
@@ -820,7 +822,7 @@ def analyze(vid_dir: str | Path, calib: dict | None = None, _swap_all: bool = Fa
                 for s in LEG if any(c['foot'] == s and abs(y) < 0.5 for c, y in zip(contacts, yc))}
         if len(zmid) == 2:
             near_by_size = 'L' if zmid['L'] < zmid['R'] else 'R'
-            if near_by_size != cam_near and not _swap_all:
+            if (near_by_size != cam_near) != flip_feet and not _swap_all:
                 return analyze(vid_dir, calib, _swap_all=True)
             zL, zR = zmid['L'], zmid['R']
         else:
@@ -1138,7 +1140,7 @@ def analyze(vid_dir: str | Path, calib: dict | None = None, _swap_all: bool = Fa
                         'grid': grid, 'foot_ext': list(foot_ext), 'fit': fit_info,
                         'sole_h': _r(sole_h, 1), 'foot_offset': [_r(foot_off[0]), _r(foot_off[1])],
                         'light_only_steps': n_light_only, 'model_only_steps': n_model_only,
-                        'lights': use_lights, 'hidden_arms': sorted(hidden_arms)},
+                        'lights': use_lights, 'hidden_arms': sorted(hidden_arms), 'swap_feet': flip_feet},
         'frames': {
             't': [_r(v) for v in t],
             'kpts': np.round(np.nan_to_num(np.where(rel[..., None], X, np.nan), nan=-1), 1).tolist(),

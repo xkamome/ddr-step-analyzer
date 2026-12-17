@@ -113,7 +113,7 @@ def _status(d: Path) -> dict:
     return job
 
 
-OPT_KEYS = ('lights', 'hidden_arms')     # calib.json 裡與板位無關的每支影片設定（重設校正時保留）
+OPT_KEYS = ('lights', 'hidden_arms', 'swap_feet')     # calib.json 裡與板位無關的每支影片設定（重設校正時保留）
 
 
 def _read_calib(d: Path) -> dict:
@@ -162,6 +162,7 @@ class CalibReq(BaseModel):
 class OptsReq(BaseModel):
     lights: bool = True                        # 踏板會亮燈
     hidden_arms: list[str] = []                # 不在畫面裡的手：'L' / 'R'
+    swap_feet: bool = False                    # 左右腳對調（自動判斷反過來）
 
 
 @app.get('/api/videos')
@@ -236,6 +237,8 @@ def set_options(vid: str, req: OptsReq):
     arms = sorted({s for s in req.hidden_arms if s in ('L', 'R')})
     if arms:
         cal['hidden_arms'] = arms
+    if req.swap_feet:
+        cal['swap_feet'] = True
     _write_calib(d, cal)
     A.analyze(d)
     return FileResponse(d / 'analysis.json', media_type='application/json')

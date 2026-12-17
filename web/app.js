@@ -72,11 +72,13 @@ function setOptsUI() {
   $('#optLights').checked = C.lights !== false;
   $('#optHideL').checked = arms.includes('L');
   $('#optHideR').checked = arms.includes('R');
+  $('#optSwap').checked = C.swap_feet === true;
 }
 async function saveOpts() {
-  const id = S.id, boxes = ['#optLights', '#optHideL', '#optHideR'].map(s => $(s));
+  const id = S.id, boxes = ['#optLights', '#optHideL', '#optHideR', '#optSwap'].map(s => $(s));
   const body = { lights: $('#optLights').checked,
-    hidden_arms: [['L', '#optHideL'], ['R', '#optHideR']].filter(([, s]) => $(s).checked).map(([k]) => k) };
+    hidden_arms: [['L', '#optHideL'], ['R', '#optHideR']].filter(([, s]) => $(s).checked).map(([k]) => k),
+    swap_feet: $('#optSwap').checked };
   boxes.forEach(b => b.disabled = true); $('#optBusy').hidden = false;
   try {
     const r = await fetch(`/api/videos/${id}/options`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
@@ -87,7 +89,7 @@ async function saveOpts() {
     boxes.forEach(b => b.disabled = false); $('#optBusy').hidden = true;
   }
 }
-['#optLights', '#optHideL', '#optHideR'].forEach(s => $(s).onchange = saveOpts);
+['#optLights', '#optHideL', '#optHideR', '#optSwap'].forEach(s => $(s).onchange = saveOpts);
 
 // ───────── 俯視圖用的腳：固定鞋長、對準施力部位、步與步之間平滑移動 ─────────
 // 分析用的「腳長延伸」是亮燈判定的寬容範圍（會讓腳看起來約 38 cm），畫圖時不用它，
