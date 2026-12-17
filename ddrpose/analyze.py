@@ -1147,21 +1147,6 @@ def analyze(vid_dir: str | Path, calib: dict | None = None, _swap_all: bool = Fa
         for k in ('_yaw_ok', '_agree', '_pitch', '_ank', '_heel_flat_pad'):
             st.pop(k, None)
 
-    # ── 擺動期：抬腳高度 ──
-    swings = []
-    for s in LEG:
-        R = runs[s]
-        for (a0, b0), (a1, b1) in zip(R[:-1], R[1:]):
-            if t[a1] - t[b0] > 1.5 or a1 - b0 < 2:
-                continue
-            seg = np.arange(b0, a1 + 1)
-            low = np.nanmax(np.c_[heel[s][seg, 1], toe[s][seg, 1]], 1)   # 腳最低點（y 最大）
-            base = np.interp(seg, [b0, a1], [low[0], low[-1]])
-            lift = np.nanmax(base - low) / S_loc[s][seg].mean()
-            if np.isfinite(lift):
-                swings.append(dict(foot=s, t0=_r(t[b0]), t1=_r(t[a1]), lift=_r(lift),
-                                   lift_cm=_r(lift * SHANK_CM, 1)))
-
     # ── 重心 ──
     com, com_mode, arm_est = compute_com(X, rel, S, meta['width'], meta['height'], hidden_arms)
     hip = (X[:, 11] + X[:, 12]) / 2
@@ -1190,6 +1175,10 @@ def analyze(vid_dir: str | Path, calib: dict | None = None, _swap_all: bool = Fa
     com_pad[~(np.abs(com_pad) <= 2.5).all(1)] = np.nan
     for s in LEG:
         foot_pad[s][~(np.abs(foot_pad[s]) <= 3.0).all(1)] = np.nan
+
+    # ── 每一步的動作（離地、抬腳、路徑、站穩）；swings 改由每一步產生（舊版只涵蓋骨架自己偵測的步）──
+    from .step_motion import measure as _step_motion
+    swings = _step_motion(steps, fps, t, speed, heel, toe, foot_pad, S_loc, SHANK_CM)
 
     # ── 膝蓋角度（2D） ──
     knee = {}

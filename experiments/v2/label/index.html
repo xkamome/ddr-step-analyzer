@@ -54,7 +54,7 @@
       <div class="bar" style="margin-top:8px"><i id="barI"></i></div>
     </div>
     <div class="card">
-      <div style="margin-bottom:6px">哪隻腳踩的？</div>
+      <div style="margin-bottom:6px">哪隻腳踩的？<span class="dim" id="footHint"></span></div>
       <div class="row" id="footRow">
         <div class="opt L" data-k="foot" data-v="L">左腳<kbd>A</kbd></div>
         <div class="opt R" data-k="foot" data-v="R">右腳<kbd>D</kbd></div>
@@ -107,7 +107,8 @@ async function load(vid) {
 const task = () => T.tasks[cur];
 const key = t => String(t.frame);
 const lab = () => (labels[key(task())] ||= {});
-function done(l) { return l && l.foot && (l.part || l.bad); }
+function done(l) { return l && (l.part || l.bad); }
+const footOf = (t, l) => (l && l.foot) || t.foot_pred;
 function firstTodo() { const i = T.tasks.findIndex(t => !done(labels[key(t)])); return i < 0 ? 0 : i; }
 function show() {
   const t = task();
@@ -117,7 +118,9 @@ function show() {
   $('#prog').textContent = `已標 ${n} / ${T.tasks.length}`;
   $('#barI').style.width = (100 * n / T.tasks.length) + '%';
   const l = labels[key(t)] || {};
-  document.querySelectorAll('.opt').forEach(o => o.classList.toggle('on', String(l[o.dataset.k]) === o.dataset.v));
+  const shown = { ...l, foot: footOf(t, l) };
+  document.querySelectorAll('.opt').forEach(o => o.classList.toggle('on', String(shown[o.dataset.k]) === o.dataset.v));
+  $('#footHint').textContent = l.foot ? '（你改過）' : (t.foot_pred ? '（程式判斷，錯了再改）' : '');
   $('#speed').textContent = `播放速度 ${SPEEDS[speedI]}×`;
   v.playbackRate = SPEEDS[speedI];
   v.currentTime = Math.max(0, t.t - PRE);
@@ -128,7 +131,7 @@ function set(k, val) {
   if (k === 'cross' || k === 'bad') l[k] = l[k] ? 0 : 1; else l[k] = val;
   queueSave();
   show();
-  if ((k === 'foot' || k === 'part') && l.foot && l.part) setTimeout(() => go(1), 250);
+  if (k === 'part' && l.part) setTimeout(() => go(1), 250);
 }
 function go(d) { cur = Math.min(T.tasks.length - 1, Math.max(0, cur + d)); show(); }
 function queueSave() {

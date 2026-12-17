@@ -27,3 +27,6 @@ Thumbs.db
 # v2 標註（題目與答案含影片名稱、個人資料）
 experiments/v2/label/tasks/
 experiments/v2/label/labels/
+experiments/v2/label/astra/
+experiments/v2/label/astra_out/
+experiments/v2/label/claude_view/
