@@ -35,3 +35,6 @@ experiments/v2/label/foot_out/
 experiments/v2/label/claude_foot_*.json
 experiments/v2/compare_*.mp4
 experiments/v2/label/astra_web/
+experiments/v2/label/com/
+experiments/v2/label/com_out/
+experiments/v2/label/com_key.json
