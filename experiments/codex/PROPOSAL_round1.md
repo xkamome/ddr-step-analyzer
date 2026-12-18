@@ -1527,9 +1527,9 @@ else:
 這次我讀取了：
 
 ```text
-../rhythm/DDR_Projects/pose_analysis/fuse_lr.py
-../rhythm/DDR_Projects/pose_analysis/out_bt1214/P4_994770_FC.npz
-../rhythm/DDR_Projects/pose_analysis/out_bt1214_lr/P4_994770_FC.npz
+<舊版姿勢分析專案>/pose_analysis/fuse_lr.py
+<舊版姿勢分析專案>/pose_analysis/out_bt1214/P4_994770_FC.npz
+<舊版姿勢分析專案>/pose_analysis/out_bt1214_lr/P4_994770_FC.npz
 ```
 
 這些資料是另一個專案使用 YOLO 17 點骨架、15 fps 產生的結果，和 step/ 的 Halpe26 不同。

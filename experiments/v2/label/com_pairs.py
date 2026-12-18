@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+import os
 import random
 import sys
 from pathlib import Path
@@ -19,7 +20,7 @@ from scipy.ndimage import uniform_filter1d
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 VID = '2026-12-14_ButterflyTwist_CSP17_994770_FC_footcam'
-CLIP = ROOT.parent / 'rhythm' / 'DDR_Projects' / '直播紀錄' / '2026-12-14_clips' / 'ButterflyTwist_CSP17_994770_FC.mp4'
+CLIP = Path(os.environ.get('DDR_994_CLIP', 'ButterflyTwist_CSP17_994770_FC.mp4'))   # 994 直播原檔（環境變數 DDR_994_CLIP）
 SIDE = (16, 472, 512, 292)      # x, y, w, h
 FOOT = (16, 780, 512, 288)
 N_CTRL = 6

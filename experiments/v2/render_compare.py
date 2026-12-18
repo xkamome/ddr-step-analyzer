@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -11,7 +12,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[2]
 CACHE = ROOT / 'experiments' / 'cache'
-FF = 'C:/Users/toko/Toko_Claude_works/mv/remotion/tools/ffbin/ffmpeg.exe'
+FF = os.environ.get('FFMPEG', 'ffmpeg')   # ffmpeg 執行檔（環境變數 FFMPEG，預設用 PATH 上的 ffmpeg）
 BONES = [(5, 7, 'L'), (7, 9, 'L'), (6, 8, 'R'), (8, 10, 'R'), (5, 6, 'C'), (11, 12, 'C'), (5, 11, 'L'), (6, 12, 'R'),
          (11, 13, 'L'), (13, 15, 'L'), (12, 14, 'R'), (14, 16, 'R'),
          (15, 24, 'L'), (15, 20, 'L'), (20, 22, 'L'), (24, 20, 'L'), (16, 25, 'R'), (16, 21, 'R'), (21, 23, 'R'), (25, 21, 'R')]

@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -17,7 +18,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 from scipy.ndimage import uniform_filter1d
 
-FF = 'C:/Users/toko/Toko_Claude_works/mv/remotion/tools/ffbin/ffmpeg.exe'
+FF = os.environ.get('FFMPEG', 'ffmpeg')   # ffmpeg 執行檔（環境變數 FFMPEG，預設用 PATH 上的 ffmpeg）
 FONT = 'C:/Windows/Fonts/msjh.ttc'
 CROP = (16, 472, 528, 1068)        # 直播畫面裡 側面格（上）＋腳部格（下）
 FOOT_OFF = (16, 780)               # 腳部格在直播畫面中的左上角（= 腳部影片的原點）

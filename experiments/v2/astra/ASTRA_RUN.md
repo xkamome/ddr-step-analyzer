@@ -3,7 +3,7 @@
 在 step-astra 根目錄用 PowerShell 依序執行。請將命令、完整 stdout、stderr 和結束碼附加到 ASTRA_RESULTS.md。若 prepare 失敗，先停下並回傳錯誤。harness 即使印出 FAIL 也可能以 0 結束，請保留該行與 traceback。
 
 ~~~powershell
-$py = 'C:/Users/toko/AppData/Local/ddr-pose/venv/Scripts/python.exe'
+$py = '%LOCALAPPDATA%/ddr-pose/venv/Scripts/python.exe'
 & $py -X utf8 experiments/v2/paired_eval.py prepare ax2
 & $py -X utf8 experiments/v2/harness.py run ax2
 & $py -X utf8 experiments/v2/eval_com.py p5e ax1 ax2

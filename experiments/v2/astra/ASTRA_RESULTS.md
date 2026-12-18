@@ -2,10 +2,10 @@
 
 ## $ python experiments/v2/paired_eval.py prepare ax1
 ~~~
-snap ax1 worktree -> C:\Users\toko\Toko_Claude_works\step-astra\experiments\cache\v2src_ax1
-分析 C:\Users\toko\Toko_Claude_works\step-astra\experiments\cache\2026-12-14_ButterflyTwist_CSP17_994770_FC_side\v2_ax1
+snap ax1 worktree -> <step-astra>\experiments\cache\v2src_ax1
+分析 <step-astra>\experiments\cache\2026-12-14_ButterflyTwist_CSP17_994770_FC_side\v2_ax1
 {"n_steps": 859}
-分析 C:\Users\toko\Toko_Claude_works\step-astra\experiments\cache\2026-12-14_ButterflyTwist_CSP17_994770_FC_footcam\v2_ax1mono
+分析 <step-astra>\experiments\cache\2026-12-14_ButterflyTwist_CSP17_994770_FC_footcam\v2_ax1mono
 {"n_steps": 655}
 exit 0
 ~~~
@@ -150,10 +150,10 @@ exit 0
 
 ## $ python experiments/v2/paired_eval.py prepare ax2
 ~~~
-snap ax2 worktree -> C:\Users\toko\Toko_Claude_works\step-astra\experiments\cache\v2src_ax2
-分析 C:\Users\toko\Toko_Claude_works\step-astra\experiments\cache\2026-12-14_ButterflyTwist_CSP17_994770_FC_side\v2_ax2
+snap ax2 worktree -> <step-astra>\experiments\cache\v2src_ax2
+分析 <step-astra>\experiments\cache\2026-12-14_ButterflyTwist_CSP17_994770_FC_side\v2_ax2
 {"n_steps": 859}
-分析 C:\Users\toko\Toko_Claude_works\step-astra\experiments\cache\2026-12-14_ButterflyTwist_CSP17_994770_FC_footcam\v2_ax2mono
+分析 <step-astra>\experiments\cache\2026-12-14_ButterflyTwist_CSP17_994770_FC_footcam\v2_ax2mono
 {"n_steps": 655}
 exit 0
 ~~~

@@ -58,7 +58,7 @@ Any product code change must keep these unchanged:
 
 ## Tools (run with the project venv)
 
-- Python: `C:/Users/toko/AppData/Local/ddr-pose/venv/Scripts/python.exe -X utf8`
+- Python: `%LOCALAPPDATA%/ddr-pose/venv/Scripts/python.exe -X utf8`
 - `experiments/v2/harness.py snap <tag>` then `run <tag> [vid ...]`.
   - Runs your current `ddrpose/` on copies in `experiments/cache/<vid>/v2_<tag>/`.
   - Inputs come from `data/` (a copy; read only).
