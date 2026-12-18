@@ -172,3 +172,62 @@ def com_events(t, fps, com_obs, com_rel, steps, hold_mask, axis, panel_cm, targe
                  mean_resp_cm=_r(mean_all * panel_cm, 1), patterns=pats[:8], causes=cause_cnt,
                  types={tp: sum(1 for e in events if e['type'] == tp) for tp in ('travel', 'balance')})
     return events, stats
+
+
+ALERT_CM = 5.0          # 警示門檻下限（cm）
+ALERT_REL = 1.2         # 而且要比這支影片事件的中位數大 20% 以上
+
+
+def estimate_bpm(steps, win_s=15.0, lo=100.0, hi=200.0):
+    """從遊玩步的時間推估 BPM（踏板燈是踩了才亮，反映的是玩家踩點，所以只是推估）。
+    每 win_s 秒找四分音符網格最對齊的 BPM，摺到 lo–hi 之間，取中位數。"""
+    t = np.array(sorted(s['t'] for s in active_steps(steps)))
+    if len(t) < 30:
+        return None
+    Bs = np.arange(lo * 0.5, hi * 2, 0.1)
+    est = []
+    for w0 in np.arange(t[0], t[-1], win_s):
+        tt = t[(t >= w0) & (t < w0 + win_s)]
+        if len(tt) < 20:
+            continue
+        c = np.abs(np.exp(2j * np.pi * np.outer(Bs, tt) / 60).mean(1))
+        b = Bs[int(np.argmax(c))]
+        while b >= hi:
+            b /= 2
+        while b < lo:
+            b *= 2
+        est.append(b)
+    return round(float(np.median(est)), 1) if est else None
+
+
+def same_foot_runs(steps, bpm, tol=1.35):
+    """16 分音符內同一隻腳連踩 2 下以上（中間沒有另一隻腳的步）。
+    kind：jack＝都在同一板（多半是譜面連打）、switch＝換板（單腳連踩）。
+    間隔短於 16 分的 40% 標 suspect（可能是同一步被算成兩步）。"""
+    if not bpm:
+        return []
+    s16 = 15.0 / bpm
+    st = sorted(active_steps(steps), key=lambda s: s['t'])
+    runs, cur = [], []
+
+    def close():
+        if len(cur) >= 2:
+            gaps = np.diff([s['t'] for s in cur])
+            panels = [s.get('panel') for s in cur]
+            runs.append(dict(
+                t0=_r(cur[0]['t']), t1=_r(cur[-1]['t']), t=_r(cur[0]['t']),
+                frame=int(cur[0]['frame']), f1=int(cur[-1]['frame']),
+                foot=cur[0]['foot'], n=len(cur), panels=panels,
+                kind='jack' if len(set(panels)) == 1 else 'switch',
+                gap_ms=[int(round(g * 1000)) for g in gaps],
+                suspect=bool(np.any(gaps < 0.4 * s16)),
+                seq=[dict(t=s['t'], foot=s['foot'], panel=s.get('panel'), part=s.get('part')) for s in cur]))
+
+    for s in st:
+        if cur and s['foot'] == cur[-1]['foot'] and s['t'] - cur[-1]['t'] <= tol * s16:
+            cur.append(s)
+        else:
+            close()
+            cur = [s]
+    close()
+    return runs

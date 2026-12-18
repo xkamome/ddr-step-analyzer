@@ -73,12 +73,15 @@ function setOptsUI() {
   $('#optHideL').checked = arms.includes('L');
   $('#optHideR').checked = arms.includes('R');
   $('#optSwap').checked = C.swap_feet === true;
+  const T = S.A.tempo || {};
+  $('#optBpm').value = T.source === 'user' ? T.bpm : '';
+  $('#optBpm').placeholder = T.bpm ? t('opt.bpmEst', { b: T.bpm }) : '';
 }
 async function saveOpts() {
-  const id = S.id, boxes = ['#optLights', '#optHideL', '#optHideR', '#optSwap'].map(s => $(s));
+  const id = S.id, boxes = ['#optLights', '#optHideL', '#optHideR', '#optSwap', '#optBpm'].map(s => $(s));
   const body = { lights: $('#optLights').checked,
     hidden_arms: [['L', '#optHideL'], ['R', '#optHideR']].filter(([, s]) => $(s).checked).map(([k]) => k),
-    swap_feet: $('#optSwap').checked };
+    swap_feet: $('#optSwap').checked, bpm: +$('#optBpm').value || null };
   boxes.forEach(b => b.disabled = true); $('#optBusy').hidden = false;
   try {
     const r = await fetch(`/api/videos/${id}/options`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
@@ -89,7 +92,7 @@ async function saveOpts() {
     boxes.forEach(b => b.disabled = false); $('#optBusy').hidden = true;
   }
 }
-['#optLights', '#optHideL', '#optHideR', '#optSwap'].forEach(s => $(s).onchange = saveOpts);
+['#optLights', '#optHideL', '#optHideR', '#optSwap', '#optBpm'].forEach(s => $(s).onchange = saveOpts);
 
 // ───────── 俯視圖用的腳：固定鞋長、對準施力部位、步與步之間平滑移動 ─────────
 // 分析用的「腳長延伸」是亮燈判定的寬容範圍（會讓腳看起來約 38 cm），畫圖時不用它，
@@ -167,7 +170,7 @@ function renderAll() {
   else if (A.calibration.model_only_steps > 0) b.push([t('b.modelSteps', { n: A.calibration.model_only_steps }), 1]);
   b.push([t('b.steps', { n: A.metrics.steps, r: A.metrics.steps_per_s ?? '-' })]);
   $('#badges').innerHTML = b.map(([s, hl]) => `<span class="badge${hl ? ' hl' : ''}">${esc(s)}</span>`).join('');
-  renderAdvice(); renderEvents(); renderSteps(); renderMetrics(); renderEvSel(); updPadRotBtn(); redraw();
+  renderAdvice(); renderEvents(); renderRuns(); renderSteps(); renderMetrics(); renderEvSel(); updPadRotBtn(); redraw();
 }
 
 // ───────── 幀索引 ─────────
@@ -610,7 +613,7 @@ function drawCharts() {
       (A.events || []).forEach((e, n) => {
         if (e.t1 < t0 || e.t0 > t1) return;
         const xa = Math.max(L, X(e.t0 - 0.05)), xb = Math.min(w - Rm, X(e.t1 + 0.05));
-        const sel = S.ev && S.ev.frame === e.frame;
+        const sel = S.ev && !S.ev.run && S.ev.frame === e.frame;
         g.fillStyle = sel ? 'rgba(244,114,182,.35)' : 'rgba(244,114,182,.16)'; g.fillRect(xa, top, Math.max(3, xb - xa), lh);
         g.fillStyle = COL.ev; g.textAlign = 'center'; g.fillText('#' + (n + 1), (xa + xb) / 2, top + lh - 7);
       });
@@ -721,9 +724,9 @@ function renderEvents() {
     const causes = e.causes.length ? e.causes.map(c => `<span class="chip">${t('ev.c.' + c)}</span>`).join('') : `<span class="chip dim">${t('ev.noCause')}</span>`;
     const pnl = p => (!p || /^[←↓↑→]$/.test(p) ? p || '' : ' ' + tv(p));     // 箭頭直接接在左右後面，其他（中央、角落）空一格
     const seq = e.seq.map(s => `<span class="sq ${s.foot}">${s.foot === 'L' ? t('short.L') : t('short.R')}${esc(pnl(s.panel))}</span>`).join('');
-    const sel = S.ev && S.ev.frame === e.frame ? ' sel' : '';
+    const sel = S.ev && !S.ev.run && S.ev.frame === e.frame ? ' sel' : '';
     return `<div class="evrow${sel}" data-k="${n}">
-      <div class="evh"><b>#${n + 1}</b> ${fmt(e.t)}　${dirTxt(e.dir === 'pos' ? AN.pos : AN.neg)} <b>${e.dev_cm} cm</b>　<span class="dim">${t('ev.type.' + e.type)}</span></div>
+      <div class="evh">${e.alert ? `<span class="alert">${t('ev.alert')}</span> ` : ''}<b>#${n + 1}</b> ${fmt(e.t)}　${dirTxt(e.dir === 'pos' ? AN.pos : AN.neg)} <b>${e.dev_cm} cm</b>　<span class="dim">${t('ev.type.' + e.type)}</span></div>
       <div>${causes}</div><div class="seq">${seq}</div></div>`;
   }).join('') + '</div>';
   if (ST.causes && Object.keys(ST.causes).length) {
@@ -738,19 +741,36 @@ function renderEvents() {
   $('#tab-events').innerHTML = html;
   document.querySelectorAll('.evrow').forEach(row => row.onclick = () => selectEvent(E[+row.dataset.k], +row.dataset.k));
 }
+function renderRuns() {
+  const R = S.A.same_foot || [], T = S.A.tempo || {};
+  let html = `<p class="note" style="margin-top:0">${t('run.desc', { b: T.bpm ?? '-', src: t('run.src.' + (T.source || 'none')), n: R.length })}</p>`;
+  if (!R.length) { $('#tab-runs').innerHTML = html + `<p class="note">${t('run.none')}</p>`; return; }
+  html += '<div class="evlist">' + R.map((r, n) => {
+    const seq = r.seq.map(s => `<span class="sq ${s.foot}">${s.foot === 'L' ? t('short.L') : t('short.R')}${esc(s.panel || '')}</span>`).join('');
+    const sel = S.ev && S.ev.run && S.ev.frame === r.frame ? ' sel' : '';
+    return `<div class="evrow run${sel}" data-k="${n}">
+      <div class="evh"><b>#${n + 1}</b> ${fmt(r.t)}　${r.foot === 'L' ? t('short.L') : t('short.R')} ×${r.n}　<span class="chip">${t('run.kind.' + r.kind)}</span>${r.suspect ? `<span class="chip dim">${t('run.suspect')}</span>` : ''}</div>
+      <div class="seq">${seq}　<span class="dim">${r.gap_ms.join(' / ')} ms</span></div></div>`;
+  }).join('') + '</div>';
+  $('#tab-runs').innerHTML = html;
+  document.querySelectorAll('#tab-runs .evrow').forEach(row => row.onclick = () => {
+    const r = R[+row.dataset.k];
+    selectEvent({ ...r, f0: r.frame, run: true, lbl: t('run.selected', { k: +row.dataset.k + 1 }) }, +row.dataset.k);
+  });
+}
 function selectEvent(e, k) {
   S.ev = { ...e, k };
   video.pause();
   $('#rate').value = '0.25'; video.playbackRate = 0.25;
   video.currentTime = Math.max(0, e.t0 - 0.6);
-  renderEvents(); renderEvSel(); redraw();
+  renderEvents(); renderRuns(); renderEvSel(); redraw();
   video.play();
 }
 function renderEvSel() {
   const on = !!S.ev; $('#evSel').hidden = !on;
-  if (on) $('#evSelLbl').textContent = t('ev.selected', { k: S.ev.k + 1 });
+  if (on) $('#evSelLbl').textContent = S.ev.lbl || t('ev.selected', { k: S.ev.k + 1 });
 }
-$('#evClear').onclick = () => { S.ev = null; renderEvents(); renderEvSel(); redraw(); };
+$('#evClear').onclick = () => { S.ev = null; renderEvents(); renderRuns(); renderEvSel(); redraw(); };
 
 function renderMetrics() {
   const M = S.A.metrics, AN = S.A.view.com_axis_names;

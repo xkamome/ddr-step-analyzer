@@ -1331,6 +1331,17 @@ def analyze(vid_dir: str | Path, calib: dict | None = None, _swap_all: bool = Fa
     conf_mean = float(np.mean(com_conf[com_act])) if com_act.any() else 0.0
     events, ev_stats = com_events(t, fps, com_obs_a, com_rel_a, steps, hold_mask, axis_info, PANEL_CM,
                                   conf=com_conf if conf_mean >= COM_CONF_OK else None)
+    from .events import ALERT_CM, ALERT_REL, estimate_bpm, same_foot_runs
+    # 警示：比這支影片一般的事件明顯大（中位數 × ALERT_REL），而且至少 ALERT_CM
+    dev_cm = [e['dev_cm'] for e in events if e['dev_cm'] is not None]
+    alert_cm = max(ALERT_CM, ALERT_REL * float(np.median(dev_cm))) if dev_cm else ALERT_CM
+    for e in events:
+        e['alert'] = bool(e['dev_cm'] is not None and e['dev_cm'] >= alert_cm)
+    ev_stats['alert_cm'] = _r(alert_cm, 1)
+    bpm_user = (calib or {}).get('bpm')
+    bpm = float(bpm_user) if bpm_user else estimate_bpm(steps)
+    tempo = dict(bpm=bpm, source='user' if bpm_user else ('estimate' if bpm else None))
+    runs = same_foot_runs(steps, bpm)
 
     metrics, advice = _metrics_and_advice(
         t, fps, view, steps, swings, com_obs_a, com_rel_a, axis_info, hip_h, leg_px / S_glob, knee, planted,
@@ -1345,6 +1356,7 @@ def analyze(vid_dir: str | Path, calib: dict | None = None, _swap_all: bool = Fa
     grid = _grid_lines(pts, view) if pts is not None else []
     result = {
         'langs': list(LANGS),                    # 放第一個：伺服器只讀檔頭就能判斷是否缺語言
+        'schema': SCHEMA,                        # 第二個：輸出格式版本，舊版檔案會重新分析
         'id': vid_dir.name, 'meta': meta, 'fps': _r(fps, 2),
         'view': {**view, 'com_axis': [_r(v) for v in com_axis] if com_axis is not None else None,
                  'com_axis_names': axis_info,
@@ -1383,6 +1395,7 @@ def analyze(vid_dir: str | Path, calib: dict | None = None, _swap_all: bool = Fa
         },
         'steps': steps, 'swings': swings, 'metrics': metrics, 'advice': advice,
         'events': events, 'event_stats': ev_stats,
+        'tempo': tempo, 'same_foot': runs,
     }
     (vid_dir / 'analysis.json').write_text(json.dumps(result, ensure_ascii=False), encoding='utf-8')
     return result
@@ -1495,6 +1508,7 @@ CAUSE_TXT = {
            'bar_release': 'hand off the bar', 'fast': 'denser than usual'},
 }
 LANGS = ('zh', 'ja', 'en')      # analysis.json 的建議語言；少了某語言的舊檔，伺服器會重新分析
+SCHEMA = 6                      # 輸出格式版本（6：重心警示、BPM、同腳連踩、雙鏡頭重心）
 # 後端短標籤的日文／英文（方向、腳的部位）；中文即原字串
 JA = {'左右': '左右', '前後': '前後', '斜向（↖↘）': '斜め（↖↘）', '斜向（↗↙）': '斜め（↗↙）',
       '右': '右', '左': '左', '後': '後ろ', '前': '前',

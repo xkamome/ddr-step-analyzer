@@ -61,6 +61,7 @@
       <label data-i18n-title="opt.armTip"><input type="checkbox" id="optHideL"><span data-i18n="opt.hideL">左手不在畫面</span></label>
       <label data-i18n-title="opt.armTip"><input type="checkbox" id="optHideR"><span data-i18n="opt.hideR">右手不在畫面</span></label>
       <label data-i18n-title="opt.swapTip"><input type="checkbox" id="optSwap"><span data-i18n="opt.swap">左右腳對調</span></label>
+      <label data-i18n-title="opt.bpmTip"><span data-i18n="opt.bpm">BPM</span> <input type="number" id="optBpm" min="40" max="400" step="0.1" style="width:5.5em"></label>
       <span id="optBusy" class="hint" hidden data-i18n="opt.busy">重新分析中…</span>
     </div>
     <div id="chartsHead">
@@ -97,11 +98,13 @@
       <div class="tabs">
         <button data-tab="advice" class="on" data-i18n="tab.advice">修正建議</button>
         <button data-tab="events" data-i18n="tab.events">重心事件</button>
+        <button data-tab="runs" data-i18n="tab.runs">同腳連踩</button>
         <button data-tab="steps" data-i18n="tab.steps">落點</button>
         <button data-tab="metrics" data-i18n="tab.metrics">指標</button>
       </div>
       <div id="tab-advice" class="tab"></div>
       <div id="tab-events" class="tab" hidden></div>
+      <div id="tab-runs" class="tab" hidden></div>
       <div id="tab-steps" class="tab" hidden></div>
       <div id="tab-metrics" class="tab" hidden></div>
     </div>
