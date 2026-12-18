@@ -24,7 +24,7 @@ and then gives you advice on how to improve.
 - **Better "which foot hit which panel"**:
   - it is decided from the whole song, not from one frame at a time;
   - the panel lights are read per panel, red and blue separately.
-- **Motion of every step**: takeoff → lift → path → settle is measured for almost every step (before: about 1 in 5 steps).
+- **Foot lift measured on almost every step**: takeoff → lift → path → settle is measured step by step, and the foot lift numbers in "Stats" and the advice now use almost every step (before: about 1 in 5 steps).
 - **Steadier skeleton**: spikes are removed, the movement is smoothed, and a foot on the pad is held still.
 - **Balance point confidence**: "Stats" shows how well your upper body is visible. Balance events are picked only from the play itself.
 - **Foot direction in the top view fixed**: sometimes the heel was drawn in front of the toes, so the foot looked backwards.
@@ -283,7 +283,7 @@ If only the wrist is in the video and the elbow is cut off at the edge, the app 
 - This is a 2D estimate from the video. cm values are estimates, using about 28 cm per panel and about 38 cm for the lower leg.
 - One camera at an angle can measure the balance point only along the horizontal direction of the video (the app shows which direction).
 - The two-camera balance point was built and checked on one video of play while holding the bar
-  (compared with an AI's judgment of the images, the error along the feet camera's direction went from about 4 cm to about 1.7 cm).
+  (reference only: compared with an AI's judgment of the images, the error along the feet camera's direction went from about 4 cm to about 1.7 cm).
   Play without holding the bar is not supported.
 - Hands and the upper body outside the video are estimated. Frames where a foot is hidden by the bar or the other foot can be less accurate.
 - The panel you stepped on and the number of steps come from the panel lights (taken as the correct answer).
