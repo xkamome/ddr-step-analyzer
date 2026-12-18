@@ -19,6 +19,7 @@ PANEL_CM = 28        # 街機單人踏板約 85 cm 見方 → 一格約 28 cm（
 SHANK_CM = 38        # 換算抬腳高度用的小腿長假設（估）
 FOOT_CM = 25         # 腳跟到腳尖長度假設（估），換算腳跟離地高度用
 HEEL_UP_CM = 2.5     # 腳跟離地超過此高度視為「踮腳（前腳掌著地）」
+HEEL_MIN_LEN = 0.8   # 腳跟抬高補償後，腳跟到腳尖至少要有平常腳長的這個比例（不然就是補償過頭，見 _limit_heel）
 LIGHTS_MIN_PER_MIN = 20   # 亮燈起點每分鐘少於此數 → 視為沒有可用的亮燈，改用學習式落地判定
 
 LEG = {'L': dict(hip=11, knee=13, ankle=15, bt=20, st=22, heel=24),
@@ -81,6 +82,28 @@ def _warp(M, pts):
     """逐幀套用 3x3 矩陣：M (n,3,3)，pts (n,2)。"""
     ph = np.einsum('nij,nj->ni', M, np.c_[pts, np.ones(len(pts))])
     return ph[:, :2] / ph[:, 2:3]
+
+
+def _limit_heel(H0, Hd, T, Lf, k=HEEL_MIN_LEN):
+    """腳跟抬高補償的下限保護（踏板座標）。H0＝沒補償的腳跟投影，Hd＝照估計的離地高度往下拉後的位置，
+    T＝腳尖，Lf＝這支影片平常的腳長。只有「往下拉讓腳跟太靠近腳尖（短於 k×Lf）」時才介入：
+    改成從 H0 往 Hd 拉到剛好 k×Lf 就停，絕不拉過腳尖；其他情況照原本的補償（Hd）。
+    起因：正面拍時腳跟被腳擋住，模型把腳跟點放在腳踝下，傾角估出 20 cm 以上的離地高度，
+    腳跟被拉到腳尖前面，俯視圖上腳跟腳尖整個反過來（994 左腳 19–27% 的步）。"""
+    if Lf is None or not np.isfinite(Lf) or any(np.isnan(v).any() for v in (H0, Hd, T)):
+        return Hd
+    L = k * Lf
+    v, u = H0 - T, Hd - H0
+    a = float(u @ u)
+    if a < 1e-12 or float(v @ u) >= 0:          # 沒拉，或往遠離腳尖的方向拉（例如從背後拍）：照原本
+        return Hd
+    s_near = min(-float(v @ u) / a, 1.0)        # 拉的路上最靠近腳尖的地方（拉過頭時在中途）
+    if np.linalg.norm(v + s_near * u) >= L:     # 一路都夠長：照原本
+        return Hd
+    if np.linalg.norm(v) <= L:                  # 不拉就已經這麼短：不拉
+        return H0
+    b, c = float(2 * v @ u), float(v @ v - L * L)   # 從 H0 出發，第一次碰到半徑 L 的圓就停
+    return H0 + float(np.clip((-b - np.sqrt(max(b * b - 4 * a * c, 0.0))) / (2 * a), 0, 1)) * u
 
 
 def _cross_pt(p1, p2, p3, p4):
@@ -934,6 +957,14 @@ def analyze(vid_dir: str | Path, calib: dict | None = None, _swap_all: bool = Fa
                    'L': (c0 + bM * f).tolist(), 'R': (c0 + bM * f).tolist()}
             pts = {k: np.asarray(v) for k, v in pts.items()}
 
+    # 平常的腳長（腳跟點→腳尖點，踏板座標）：沒估成離地的落地，各腳取中位數；給 _limit_heel 用
+    foot_len = {}
+    if view['mode'] == 'homography':
+        for s_ in LEG:
+            ls = [np.linalg.norm(np.subtract(*to_pad([c['heel'], c['toe']]))) for c in contacts if c['foot'] == s_ and not c['heel_up']]
+            if len(ls) >= 10:
+                foot_len[s_] = float(np.median(ls))
+
     # ── 每次落地 → 踏板位置 ──
     steps = []
     for c in contacts:
@@ -947,6 +978,8 @@ def analyze(vid_dir: str | Path, calib: dict | None = None, _swap_all: bool = Fa
                 q = to_pad([c['ref'], c['heel'], c['toe']], sizes=[c['size']] * 3)
             else:
                 q = to_pad([c['ref'], c['heel'], c['toe']]) + foot_off
+                if c['heel_up']:        # 只修腳跟位置（顯示、踩的部位）；落點 q[0] 不動，免得影響哪隻腳踩哪個亮燈
+                    q[1] = _limit_heel(to_pad([c['heel_flat']])[0] + foot_off, q[1], q[2], foot_len.get(c['foot']))
             p = q[0]
             st['pad'] = [_r(p[0]), _r(p[1])]
             st['heel_pad'] = [_r(q[1][0]), _r(q[1][1])]
@@ -986,7 +1019,9 @@ def analyze(vid_dir: str | Path, calib: dict | None = None, _swap_all: bool = Fa
         q = to_pad(_warp(Mot[[fi, fi, fi]], np.array([hl, tp, hl0]))) + foot_off
         foot = _foot_samples(q[0], q[1], *foot_ext)
         cx, cy = ARROWS[k]
-        return float(np.min(np.maximum(np.abs(foot[:, 0] - cx), np.abs(foot[:, 1] - cy)))), q
+        d_ = float(np.min(np.maximum(np.abs(foot[:, 0] - cx), np.abs(foot[:, 1] - cy))))
+        q[0] = _limit_heel(q[2], q[0], q[1], foot_len.get(side_))   # 距離照原本算（腳別判斷不變），回傳的腳跟修過
+        return d_, q
 
     def nearest_foot(fi, k, sym):
         """幀 fi 時離箭頭板 k 最近的腳 → (距離, 腳, 腳跟／腳尖踏板座標)；都算不出來回傳 None。"""
@@ -1520,7 +1555,7 @@ CAUSE_TXT = {
            'bar_release': 'hand off the bar', 'fast': 'denser than usual'},
 }
 LANGS = ('zh', 'ja', 'en')      # analysis.json 的建議語言；少了某語言的舊檔，伺服器會重新分析
-SCHEMA = 7                      # 輸出格式版本（6：重心警示、BPM、同腳連踩、雙鏡頭重心；7：雙鏡頭時不給重心位置建議）
+SCHEMA = 8                      # 輸出格式版本（6：重心警示、BPM、同腳連踩、雙鏡頭重心；7：雙鏡頭時不給重心位置建議；8：腳跟不會被拉過腳尖）
 # 後端短標籤的日文／英文（方向、腳的部位）；中文即原字串
 JA = {'左右': '左右', '前後': '前後', '斜向（↖↘）': '斜め（↖↘）', '斜向（↗↙）': '斜め（↗↙）',
       '右': '右', '左': '左', '後': '後ろ', '前': '前',
