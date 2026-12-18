@@ -139,7 +139,7 @@ function buildFootTracks(A) {
     P.forEach((p, k) => {
       if (p.ang != null) return;
       let best = null;
-      for (const q of P) if (q.ang != null && Math.abs(q.s.frame - p.s.frame) <= fps && (!best || Math.abs(q.s.frame - p.s.frame) < Math.abs(best.s.frame - p.s.frame))) best = q;
+      for (const q of P) if (q.ang != null && !q.borrowed && Math.abs(q.s.frame - p.s.frame) <= fps && (!best || Math.abs(q.s.frame - p.s.frame) < Math.abs(best.s.frame - p.s.frame))) best = q;
       if (best) { p.ang = best.ang; p.borrowed = 1; }
     });
     const lerpAng = (a, b, k) => { if (a == null || b == null) return k < 0.5 ? a : b; let d = b - a; while (d > Math.PI) d -= 2 * Math.PI; while (d < -Math.PI) d += 2 * Math.PI; return a + d * k; };
