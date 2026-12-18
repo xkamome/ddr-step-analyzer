@@ -1282,6 +1282,9 @@ def analyze(vid_dir: str | Path, calib: dict | None = None, _swap_all: bool = Fa
         hold_mask[s] = still & m
 
     # 重心沿可觀測軸的位置（格），以及相對兩腳中點的位置
+    from .events import active_mask, com_events
+    com_act = active_mask(t, steps) & play
+    pad_out = _pts(com_pad)
     com_obs = np.full(n, np.nan); com_rel = np.full(n, np.nan)
     axis_info = None
     if com_axis is not None:
@@ -1290,6 +1293,30 @@ def analyze(vid_dir: str | Path, calib: dict | None = None, _swap_all: bool = Fa
         else:
             com_axis = com_axis if com_axis[1] > 0 else -com_axis
         axis_info = _axis_names(com_axis)
+        # 選用：同一場、逐幀同步的第二鏡頭 analysis.json。只修正重心，
+        # 腳部軸仍看不到軀幹，保留原本的低可信度及主鏡頭來源。
+        paired = vid_dir / 'com_side.json'
+        if view['mode'] == 'homography' and com_mode == 'pelvis' and paired.is_file():
+            from .paired_com import fuse
+            try:
+                side_data = json.loads(paired.read_text(encoding='utf-8'))
+                use, fused, info = fuse(side_data, t, fps, com_act, X, Mot, pts, com_axis, com_pad)
+                # 反投影回原始影像，保留原來估計的影像高度，讓疊圖的落點與俯視圖一致。
+                ground = _warp(np.linalg.inv(Mot[use]), _apply_h(np.linalg.inv(H), fused - foot_off))
+                if not np.isfinite(ground).all():
+                    raise ValueError('無法反投影雙鏡頭重心')
+            except (OSError, ValueError, TypeError, KeyError, IndexError, np.linalg.LinAlgError) as exc:
+                warnings.warn(f'略過 com_side.json，沿用單鏡頭重心：{exc}')
+            else:
+                com[use] += ground - com_g[use]
+                com_g[use] = ground
+                com_pad[use] = fused
+                # 雙鏡頭的側軸只存於二維座標，保留精度以便投影後重現側鏡頭的位移。
+                for i, point in zip(np.flatnonzero(use), fused.round(6).tolist()):
+                    pad_out[i] = point
+                com_act = use
+                view['com_fusion'] = info
+                view['com_fusion']['ranges'] = [[int(a), int(b)] for a, b in _runs(use)]
         com_obs = com_pad @ com_axis
         both = planted['L'] & planted['R']
         fm = (foot_pad['L'] + foot_pad['R']) / 2
@@ -1300,8 +1327,6 @@ def analyze(vid_dir: str | Path, calib: dict | None = None, _swap_all: bool = Fa
         com_rel[both] = rel_v[both]
 
     # 重心統計與事件只看遊玩中（亮燈步的範圍）；frames 仍輸出完整曲線
-    from .events import active_mask, com_events
-    com_act = active_mask(t, steps) & play
     com_obs_a = np.where(com_act, com_obs, np.nan); com_rel_a = np.where(com_act, com_rel, np.nan)
     conf_mean = float(np.mean(com_conf[com_act])) if com_act.any() else 0.0
     events, ev_stats = com_events(t, fps, com_obs_a, com_rel_a, steps, hold_mask, axis_info, PANEL_CM,
@@ -1344,7 +1369,7 @@ def analyze(vid_dir: str | Path, calib: dict | None = None, _swap_all: bool = Fa
             't': [_r(v) for v in t],
             'kpts': np.round(np.nan_to_num(np.where(rel_out[..., None], X_disp, np.nan), nan=-1), 1).tolist(),
             'score': np.round(S, 2).tolist(),
-            'com': _pts(com), 'com_ground': _pts(com_g), 'com_pad': _pts(com_pad),
+            'com': _pts(com), 'com_ground': _pts(com_g), 'com_pad': pad_out,
             'com_obs': [_r(v) for v in com_obs], 'com_rel': [_r(v) for v in com_rel],
             'com_source': com_src.tolist(), 'com_conf': [_r(v, 2) for v in com_conf],
             'hip_h': [_r(v) for v in hip_h],
