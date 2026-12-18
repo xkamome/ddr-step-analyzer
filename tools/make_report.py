@@ -40,6 +40,7 @@ BONES = [(5, 7, 'L'), (7, 9, 'L'), (6, 8, 'R'), (8, 10, 'R'), (5, 6, 'C'), (11, 
          (11, 13, 'L'), (13, 15, 'L'), (12, 14, 'R'), (14, 16, 'R'),
          (15, 24, 'L'), (15, 20, 'L'), (20, 22, 'L'), (24, 20, 'L'), (16, 25, 'R'), (16, 21, 'R'), (21, 23, 'R'), (25, 21, 'R')]
 ARROW_POS = {'←': (-1, 0), '↓': (0, 1), '↑': (0, -1), '→': (1, 0)}
+ARROW_SYM = {'L': '←', 'D': '↓', 'U': '↑', 'R': '→'}
 LIGHT_COL = {'←': (96, 165, 250), '→': (96, 165, 250), '↑': (248, 113, 113), '↓': (248, 113, 113)}
 
 
@@ -94,6 +95,20 @@ def arrows(v):
     return h + w or '?'
 
 
+def ap3(m, p):
+    w = m[2, 0] * p[0] + m[2, 1] * p[1] + m[2, 2]
+    return ((m[0, 0] * p[0] + m[0, 1] * p[1] + m[0, 2]) / w, (m[1, 0] * p[0] + m[1, 1] * p[1] + m[1, 2]) / w)
+
+
+def homog(src, dst):
+    """四組點對應的單應矩陣（src → dst）。"""
+    A = []
+    for (x, y), (u, v) in zip(src, dst):
+        A += [[x, y, 1, 0, 0, 0, -u * x, -u * y, -u], [0, 0, 0, x, y, 1, -v * x, -v * y, -v]]
+    h = np.linalg.svd(np.asarray(A, float))[2][-1]
+    return (h / h[-1]).reshape(3, 3)
+
+
 def smooth(x, n):
     ok = np.isfinite(x)
     k = np.ones(n) / n
@@ -137,7 +152,10 @@ def render(vid, out, t0=None, dur=None):
         curves.append((v - np.nanmedian(v), f'往上＝重心往 {arrows(ax)}、往下＝往 {arrows(-ax)}', col))
 
     ev, runs = A.get('events') or [], A.get('same_foot') or []
-    grid = A['calibration'].get('grid') or []
+    grid = A['calibration'].get('grid') or []          # 參考幀座標；每幀用 M 的反矩陣換回畫面座標（鏡頭晃動補正，和網頁一致）
+    Ms = np.asarray(F['M'], float).reshape(-1, 3, 3)
+    cpts = A['calibration'].get('points') or {}
+    Hp = homog([ARROW_POS[ARROW_SYM[k]] for k in 'LDUR'], [cpts[k] for k in 'LDUR']) if all(k in cpts for k in 'LDUR') else None
     font = ImageFont.truetype(FONT, 18); small = ImageFont.truetype(FONT, 14); big = ImageFont.truetype(FONT, 30)
 
     f0 = 0 if t0 is None else int(t0 * fps)
@@ -159,10 +177,18 @@ def render(vid, out, t0=None, dur=None):
         c = np.full((H, W, 3), (26, 22, 18), np.uint8)
         tm.paste(c, fr)
         # 踏板格線、骨架、重心落點
+        Mi = np.linalg.inv(Ms[i])
+        ref = lambda p: tm.pt(tuple(v / sc_main for v in ap3(Mi, p)))  # noqa: E731
         for line in grid:
-            pts = [tm.pt((p[0] / sc_main, p[1] / sc_main)) for p in line]
+            pts = [ref(p) for p in line]
             for a, b in zip(pts[:-1], pts[1:]):
                 cv2.line(c, a, b, (200, 200, 200), 1, cv2.LINE_AA)
+        lights_i = F.get('lights') or {}
+        if Hp is not None:                        # 亮燈中的箭頭板：框在畫面上，可以直接對照格線有沒有對準
+            for sym, (ax, ay) in ARROW_POS.items():
+                if (lights_i.get(sym) or [0] * n)[i] > 0.4:
+                    q = np.array([ref(ap3(Hp, (ax + dx, ay + dy))) for dx, dy in ((-.5, -.5), (.5, -.5), (.5, .5), (-.5, .5))], np.int32)
+                    cv2.polylines(c, [q], True, bgr(LIGHT_COL[sym]), 2, cv2.LINE_AA)
         K = (np.asarray(F['kpts'][i], float) / sc_main).tolist()
         draw_skel(c, tm, K, F['score'][i], 3)
         g = F['com_ground'][i]
