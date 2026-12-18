@@ -357,7 +357,66 @@ def _kmeans1d(x, k=3, it=30):
 
 # ───────────────────────── 重心 ─────────────────────────
 
-def compute_com(X, rel, S, W, H, hidden=()):
+COM_SRC = {0: 'pelvis', 1: 'interpolated', 2: 'single_shoulder', 3: 'trunk'}
+COM_SRC_CONF = np.array([0.35, 0.6, 0.8, 1.0])
+TRUNK_GAP_S = 3.0      # 肩膀都看不到的缺口：這麼短就內插（模擬缺口實驗：2 秒內內插都比固定姿勢準），更長改用平常的軀幹姿勢
+TRUNK_RAMP_S = 0.25    # 長缺口兩端從內插漸變到骨盆推估，避免重心跳一下
+
+
+def _trunk_track(X, sh_ok, hip, hipL, hipR, fps, mode_min=0.3):
+    """逐幀軀幹向量（骨盆→肩膀中點）與來源代碼（COM_SRC）。
+    兩肩可靠 → 實測；只有一肩 → 該側「肩→髖」扣掉它和兩肩版的系統差（兩肩同時可靠的幀算，
+    不夠就用整段中位數差），避免左右肩輪流出現時重心來回跳；
+    （留一半驗證：單肩誤差從約 0.09 條腿長降到 0.01–0.02。）
+    短缺口內插；長缺口改用這個人平常的軀幹向量（中位數，含前傾）；整段幾乎看不到肩膀時回傳 None。"""
+    n = len(X)
+    both = sh_ok['L'] & sh_ok['R']
+    tvB = (X[:, 5] + X[:, 6]) / 2 - hip
+    tvS = {'L': X[:, 5] - hipL, 'R': X[:, 6] - hipR}
+    bias = {'L': np.zeros(2), 'R': np.zeros(2)}
+    if both.sum() >= 30:
+        for s_ in 'LR':
+            bias[s_] = np.nanmedian(tvS[s_][both] - tvB[both], 0)
+    else:
+        meds = {s_: np.nanmedian(tvS[s_][sh_ok[s_]], 0) for s_ in 'LR' if sh_ok[s_].sum() >= 30}
+        if meds:
+            ref = np.mean(list(meds.values()), 0)
+            for s_ in meds:
+                bias[s_] = meds[s_] - ref
+    tv = np.full((n, 2), np.nan)
+    src = np.zeros(n, int)
+    tv[both] = tvB[both]; src[both] = 3
+    for s_ in 'LR':
+        m = sh_ok[s_] & ~both
+        tv[m] = tvS[s_][m] - bias[s_]; src[m] = 2
+    tv[~np.isfinite(tv).all(1)] = np.nan
+    src[~np.isfinite(tv).all(1)] = 0
+    obs = src > 0
+    if obs.mean() <= mode_min:
+        return None, np.zeros(n, int)
+    typ = np.nanmedian(tv[obs], 0)
+    gap, ramp = max(1, int(TRUNK_GAP_S * fps)), max(1, int(TRUNK_RAMP_S * fps))
+    out = tv.copy()
+    for a_, b_ in _runs(~obs):
+        prev = tv[a_ - 1] if a_ > 0 else None
+        nxt = tv[b_ + 1] if b_ + 1 < n else None
+        k = np.arange(a_, b_ + 1)
+        if prev is not None and nxt is not None:
+            f = ((k - a_ + 1) / (b_ - a_ + 2))[:, None]
+            base = prev + f * (nxt - prev)
+        else:
+            base = np.tile(prev if prev is not None else nxt, (len(k), 1))
+        if prev is not None and nxt is not None and b_ - a_ + 1 <= gap:
+            out[k] = base; src[k] = 1
+            continue
+        d_edge = np.minimum(k - a_ + 1 if prev is not None else 10 ** 6, b_ + 1 - k if nxt is not None else 10 ** 6)
+        w = np.clip(d_edge / ramp, 0, 1)[:, None]
+        out[k] = (1 - w) * base + w * typ
+        src[k] = np.where(w[:, 0] >= 0.5, 0, 1)
+    return out, src
+
+
+def compute_com(X, rel, S, W, H, hidden=(), fps=30.0, vp=None):
     """Winter 人體分段質量模型（總和 1.0）：
       軀幹 0.497（骨盆→肩膀中點 50%）、頭頸 0.081（沿軀幹方向、肩膀上方 30% 軀幹長）、
       上臂 0.028／前臂 0.016／手 0.006（每側）、大腿 0.100／小腿 0.0465／腳 0.0145（每側）。
@@ -365,26 +424,27 @@ def compute_com(X, rel, S, W, H, hidden=()):
     兩隻都看不到就當作自然下垂。只有手腕看得到（手肘被畫面切掉）時，手腕用實際點、手肘取肩膀與手腕中點。
     hidden：使用者指定不在畫面裡的手臂（'L'/'R'），完全不用它的點。
     某側肩膀不可靠時，軀幹方向改用另一側「肩→髖」。
-    回傳 (com, mode, 手臂是否為推估 {L,R: (N,) bool})。"""
+    回傳 (com, mode, 手臂是否為推估 {L,R: (N,) bool}, 逐幀軀幹來源 COM_SRC 代碼, 逐幀可信度 0–1)。"""
     n = len(X)
     ok = lambda j: rel[:, j] & (S[:, j] >= 0.5)
     edge = lambda j: ((X[:, j, 0] < 0.02 * W) | (X[:, j, 0] > 0.98 * W) | (X[:, j, 1] < 0.015 * H) | (X[:, j, 1] > 0.985 * H))
     hipL, hipR = X[:, 11], X[:, 12]
     hip = (hipL + hipR) / 2
     sh_ok = {'L': ok(5) & ~edge(5), 'R': ok(6) & ~edge(6)}
-    # 軀幹向量（骨盆→肩膀中點）
-    tv = np.full((n, 2), np.nan)
-    both = sh_ok['L'] & sh_ok['R']
-    tv[both] = ((X[:, 5] + X[:, 6]) / 2 - hip)[both]
-    only = {'L': sh_ok['L'] & ~sh_ok['R'], 'R': sh_ok['R'] & ~sh_ok['L']}
-    tv[only['L']] = (X[:, 5] - hipL)[only['L']]
-    tv[only['R']] = (X[:, 6] - hipR)[only['R']]
-    mode = 'trunk' if np.isfinite(tv[:, 0]).mean() > 0.3 else 'pelvis'
-    if mode == 'trunk':
-        tv = np.c_[_interp_nan(tv[:, 0].copy()), _interp_nan(tv[:, 1].copy())]
+    # 身體往上的方向（畫面座標，逐幀）：沿身體垂直方向，不用畫面正上方（手機微傾就會偏）
+    if vp is None:
+        up = np.tile([0.0, -1.0], (n, 1))
+    elif abs(vp[2]) < 1e-6:
+        up = np.tile(-_vert_dir(hip[0], vp), (n, 1))
     else:
+        up = np.array([-_vert_dir(p_, vp) if np.isfinite(p_).all() else [0.0, -1.0] for p_ in hip])
+    # 軀幹向量（骨盆→肩膀中點），逐幀記錄來源
+    both = sh_ok['L'] & sh_ok['R']
+    tv, src = _trunk_track(X, sh_ok, hip, hipL, hipR, fps)
+    mode = 'trunk' if tv is not None else 'pelvis'
+    if tv is None:
         thigh = float(np.nanmedian(np.linalg.norm(X[:, 11] - X[:, 13], axis=1)))
-        tv = np.tile([0.0, -1.1 * (thigh if np.isfinite(thigh) else 100.0)], (n, 1))
+        tv = up * 1.1 * (thigh if np.isfinite(thigh) else 100.0)
     shm = hip + tv
     # 左肩→右肩向量（兩肩都可靠時量，其餘內插）
     sw = np.full((n, 2), np.nan)
@@ -431,7 +491,10 @@ def compute_com(X, rel, S, W, H, hidden=()):
         hp, kn, an = X[:, j['hip']], X[:, j['knee']], X[:, j['ankle']]
         foot = (X[:, j['heel']] + X[:, j['bt']] + X[:, j['st']]) / 3
         com = com + 0.100 * (hp + 0.433 * (kn - hp)) + 0.0465 * (kn + 0.433 * (an - kn)) + 0.0145 * foot
-    return com, mode, est
+    # 可信度：軀幹來源 × 骨盆（髖）可信度（腳部特寫看不到髖時，整個重心都是推估）
+    hip_s = np.minimum(S[:, 11], S[:, 12])
+    conf = COM_SRC_CONF[src] * np.clip(hip_s / 0.5, 0.2, 1.0)
+    return com, mode, est, src, conf
 
 
 def ground_at_feet_depth(p, gL, gR, vp):
@@ -1154,7 +1217,8 @@ def analyze(vid_dir: str | Path, calib: dict | None = None, _swap_all: bool = Fa
             st.pop(k, None)
 
     # ── 重心 ──
-    com, com_mode, arm_est = compute_com(X, rel, S, meta['width'], meta['height'], hidden_arms)
+    com, com_mode, arm_est, com_src, com_conf = compute_com(X, rel, S, meta['width'], meta['height'], hidden_arms,
+                                                            fps=fps, vp=vp_com)
     hip = (X[:, 11] + X[:, 12]) / 2
     # 重心的地面深度基準用「扣掉鞋底高度」後的腳，才會和俯視圖上的腳一致
     gL = np.array([drop(g['L'][i_], 'L', i_, sole_h) for i_ in range(n)]).reshape(-1, 2)
@@ -1239,12 +1303,19 @@ def analyze(vid_dir: str | Path, calib: dict | None = None, _swap_all: bool = Fa
     from .events import active_mask, com_events
     com_act = active_mask(t, steps) & play
     com_obs_a = np.where(com_act, com_obs, np.nan); com_rel_a = np.where(com_act, com_rel, np.nan)
-    events, ev_stats = com_events(t, fps, com_obs_a, com_rel_a, steps, hold_mask, axis_info, PANEL_CM)
+    conf_mean = float(np.mean(com_conf[com_act])) if com_act.any() else 0.0
+    events, ev_stats = com_events(t, fps, com_obs_a, com_rel_a, steps, hold_mask, axis_info, PANEL_CM,
+                                  conf=com_conf if conf_mean >= COM_CONF_OK else None)
 
     metrics, advice = _metrics_and_advice(
         t, fps, view, steps, swings, com_obs_a, com_rel_a, axis_info, hip_h, leg_px / S_glob, knee, planted,
         side_view, hold, source, com_mode, play_s=play.sum() / fps, use_lights=use_lights)
     _heel_and_event_advice(metrics, advice, steps, events, ev_stats, axis_info)
+    metrics['com_conf'] = _r(conf_mean, 2)
+    metrics['com_source_pct'] = {COM_SRC[k]: _r(float(np.mean(com_src[com_act] == k)) * 100, 1)
+                                 for k in COM_SRC} if com_act.any() else None
+    if conf_mean < COM_CONF_OK:
+        _com_low_conf(advice)
 
     grid = _grid_lines(pts, view) if pts is not None else []
     result = {
@@ -1253,7 +1324,9 @@ def analyze(vid_dir: str | Path, calib: dict | None = None, _swap_all: bool = Fa
         'view': {**view, 'com_axis': [_r(v) for v in com_axis] if com_axis is not None else None,
                  'com_axis_names': axis_info,
                  'side_view': bool(side_view), 'forward_img': [_r(f[0]), _r(f[1])],
-                 'com_mode': com_mode, 'arm_est_pct': {s: _r(float(arm_est[s].mean()) * 100, 1) for s in LEG}, 'vp': [_r(v, 6) for v in vp] if vp is not None else None,
+                 'com_mode': com_mode, 'com_source_names': COM_SRC,
+                 'com_conf_mean': _r(float(np.mean(com_conf[com_act])) if com_act.any() else None, 2),
+                 'arm_est_pct': {s: _r(float(arm_est[s].mean()) * 100, 1) for s in LEG}, 'vp': [_r(v, 6) for v in vp] if vp is not None else None,
                  'ref_frame': int(ref_frame),
                  'camera_drift_px': _r(float(np.nanmax(np.linalg.norm(
                      _warp(Mot, np.tile([meta['width'] / 2, meta['height'] * 0.8], (n, 1)))
@@ -1273,6 +1346,7 @@ def analyze(vid_dir: str | Path, calib: dict | None = None, _swap_all: bool = Fa
             'score': np.round(S, 2).tolist(),
             'com': _pts(com), 'com_ground': _pts(com_g), 'com_pad': _pts(com_pad),
             'com_obs': [_r(v) for v in com_obs], 'com_rel': [_r(v) for v in com_rel],
+            'com_source': com_src.tolist(), 'com_conf': [_r(v, 2) for v in com_conf],
             'hip_h': [_r(v) for v in hip_h],
             'foot_pad': {s: _pts(foot_pad[s]) for s in LEG},
             'ground': {s: _pts(g[s]) for s in LEG},
@@ -1409,6 +1483,24 @@ EN = {'左右': 'left–right', '前後': 'front–back', '斜向（↖↘）': 
       '腳尖': 'toe', '腳跟': 'heel', '全腳': 'whole foot', '腳掌中段': 'mid-foot', '未碰到': 'no contact'}
 ja = lambda s: JA.get(s, s)
 en = lambda s: EN.get(s, s)
+
+
+COM_CONF_OK = 0.5     # 遊玩中重心平均可信度低於這個值：重心建議降級並加註（例如腳部特寫看不到上半身）
+COM_LOW_NOTE = ('（這支影片看不清楚上半身，重心是用腿和髖部推估的，數字僅供參考。）',
+                '（この動画では上半身がよく見えないため、重心は脚と股関節から推定しています。数値は参考程度にしてください。）',
+                ' (The upper body is not clearly visible in this video, so the balance point is estimated from the legs '
+                'and hips. Treat these numbers as a rough guide.)')
+
+
+def _com_low_conf(A):
+    """重心可信度不足：重心類建議最多到「注意」，並在依據後面加註。"""
+    for a in A:
+        if a['area'] != '重心':
+            continue
+        if a['level'] == 'bad':
+            a['level'] = 'warn'
+        for lang, note in zip(LANGS, COM_LOW_NOTE):
+            a['evidence'][lang] = a['evidence'][lang] + note
 
 
 def _adv(A, area, level, title, evidence, fix):

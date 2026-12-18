@@ -44,11 +44,13 @@ def active_mask(t, steps, gap_s=6.0, pad_s=0.5):
     return m
 
 
-def com_events(t, fps, com_obs, com_rel, steps, hold_mask, axis, panel_cm, target=15, lo=10, hi=20):
-    """com_obs／com_rel 在遊玩範圍外應已設為 NaN（見 active_mask）。"""
+def com_events(t, fps, com_obs, com_rel, steps, hold_mask, axis, panel_cm, target=15, lo=10, hi=20, conf=None):
+    """com_obs／com_rel 在遊玩範圍外應已設為 NaN（見 active_mask）。
+    conf（逐幀重心可信度）：給了就不讓可信度低於 0.3 的幀當峰值，事件另附平均可信度。"""
     n = len(t)
     v = np.asarray(com_obs, float)
     ok = np.isfinite(v)
+    pick_ok = ok & (np.asarray(conf) >= 0.3) if conf is not None else ok
     if ok.sum() < fps * 5 or axis is None:
         return [], {}
     base = float(np.nanmedian(v))
@@ -69,7 +71,7 @@ def com_events(t, fps, com_obs, com_rel, steps, hold_mask, axis, panel_cm, targe
     picks = []
     taken = np.zeros(n, bool)
     for i in order:
-        if taken[i] or not ok[i]:
+        if taken[i] or not pick_ok[i]:
             continue
         a = abs(d[i])
         if len(picks) >= hi or a < max(0.10, 1.5 * mad):
@@ -131,6 +133,7 @@ def com_events(t, fps, com_obs, com_rel, steps, hold_mask, axis, panel_cm, targe
             causes.append('fast')
         events.append(dict(
             t=_r(t[i]), t0=_r(t0), t1=_r(t1), frame=int(i), f0=int(a), f1=int(b),
+            conf=_r(float(np.mean(conf[a:b + 1])), 2) if conf is not None else None,
             dev=_r(pk), dev_cm=_r(abs(pk) * panel_cm, 1),
             dir='pos' if pk > 0 else 'neg', type=typ, causes=causes,
             seq=[dict(t=s['t'], foot=s['foot'], panel=s.get('panel'), part=s.get('part'),
