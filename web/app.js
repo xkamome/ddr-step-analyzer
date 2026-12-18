@@ -130,7 +130,7 @@ function buildFootTracks(A) {
   const med = lens.length ? lens[Math.floor(lens.length / 2)] : 0.85;
   const Lf = SHOE_MARGIN * (med >= 0.35 && med <= 1.15 ? med : 0.85);   // 投影失真（腳長不合理）時用一般鞋長
   A.shoeLen = Lf;
-  A.track = {};
+  A.track = {}; A.stepPose = new Map();   // 每一步的腳（含借來的方向），事件圖也用
   for (const f of ['L', 'R']) {
     const ss = A.steps.filter(s => s.foot === f && ok(s)).sort((a, b) => a.frame - b.frame);
     const tr = new Array(n).fill(null);
@@ -140,10 +140,11 @@ function buildFootTracks(A) {
       if (p.ang != null) return;
       let best = null;
       for (const q of P) if (q.ang != null && !q.borrowed && Math.abs(q.s.frame - p.s.frame) <= fps && (!best || Math.abs(q.s.frame - p.s.frame) < Math.abs(best.s.frame - p.s.frame))) best = q;
-      if (best) { p.ang = best.ang; p.borrowed = 1; }
+      if (best) { Object.assign(p, footPose({ ...p.s, show_vec: best.s.show_vec }, Lf)); p.borrowed = 1; }   // 用借來的方向重新對齊踩的部位
     });
     const lerpAng = (a, b, k) => { if (a == null || b == null) return k < 0.5 ? a : b; let d = b - a; while (d > Math.PI) d -= 2 * Math.PI; while (d < -Math.PI) d += 2 * Math.PI; return a + d * k; };
     P.forEach((p, k) => {
+      A.stepPose.set(p.s, p);
       for (let i = p.s.frame; i <= Math.min(n - 1, p.s.end); i++) tr[i] = { ...p, air: 0 };
       const q = P[k + 1];
       const g0 = p.s.end + 1, g1 = q ? q.s.frame - 1 : n - 1;
@@ -167,8 +168,8 @@ const SHOE = [[-0.5, 0], [-0.47, 0.5], [-0.36, 0.78], [-0.12, 0.72], [0.12, 0.86
   [0.49, -0.2], [0.4, -0.72], [0.22, -0.9], [0.0, -0.8], [-0.2, -0.7], [-0.38, -0.72], [-0.47, -0.45]];
 function drawShoe(g, P, pose, foot, Lf, { alpha = 0.85, heelUp = false, outline = '#fff', dashed = false } = {}) {
   if (pose.ang == null) {                                // 方向不可靠：只畫落點（圓），不畫腳跟腳尖
-    const [x, y] = P(pose.cx, pose.cy), [x2] = P(pose.cx + SHOE_W * Lf / 2, pose.cy);
-    g.beginPath(); g.arc(x, y, Math.max(4, Math.abs(x2 - x)), 0, 7);
+    const [x, y] = P(pose.cx, pose.cy), [x2, y2] = P(pose.cx + SHOE_W * Lf / 2, pose.cy);   // 踏板轉 90° 時 x 差為 0，用距離
+    g.beginPath(); g.arc(x, y, Math.max(4, Math.hypot(x2 - x, y2 - y)), 0, 7);
     g.fillStyle = COL[foot]; g.globalAlpha = alpha; g.fill(); g.globalAlpha = 1;
     g.strokeStyle = outline; g.lineWidth = 1.5; g.setLineDash(dashed ? [3, 3] : []); g.stroke(); g.setLineDash([]);
     return;
@@ -538,7 +539,7 @@ function drawPad() {
     const seqSteps = A.steps.filter(s => s.t >= ev.t0 - 0.5 && s.t <= ev.t1 + 0.1);
     seqSteps.forEach((s, n) => {
       if (!s.heel_pad || s.heel_pad[0] == null) return;
-      const pose = footPose(s, A.shoeLen);
+      const pose = (A.stepPose && A.stepPose.get(s)) || footPose(s, A.shoeLen);
       drawShoe(g, PF, pose, s.foot, A.shoeLen, { alpha: 0.45, heelUp: false, outline: 'rgba(255,255,255,.5)' });
       const [x, y] = PF(pose.cx, pose.cy);
       g.fillStyle = '#fff'; g.font = 'bold 11px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
