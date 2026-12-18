@@ -6,6 +6,8 @@ It shows where you really stepped, how your balance point moves, and how you use
 your heels and toes, and then gives you advice on how to improve.
 
 - Everything runs on your own PC. Your videos and data are never sent anywhere.
+  (Only exception: if you choose "Run on Colab" for a side camera, you upload
+   that data to Google Colab yourself.)
 - No AI subscription or paid service is needed (it uses only free, open-source software).
 - You need the internet only for the first setup.
 
@@ -60,8 +62,10 @@ your heels and toes, and then gives you advice on how to improve.
       to turn it 90° at a time.)
    - Timeline: balance point sway, hip height, landings, panel lights
    - Advice: what to improve and how to practice
-   - Balance events: moments where your balance point moved a lot (click one to watch it in slow motion)
-   - Landings: whether you hit each panel with your toe or heel, and heel-up steps
+   - Balance events: moments where your balance point moved a lot (click one to watch it in slow motion;
+     unusually large ones are marked with ⚠)
+   - Same-foot runs: two or more steps by the same foot within a 16th note (click one to watch it in slow motion)
+   - Landings: whether you hit each panel with your toe, heel or whole foot
 
 5. If the grid does not match the pad, click "Calibrate pad",
    drag the corners of the 3x3 grid to the edges of the pad, and click "Apply".
@@ -78,6 +82,15 @@ your heels and toes, and then gives you advice on how to improve.
        switch to this mode automatically.
    - A hand is not in the video
      -> check "Left hand not in video" or "Right hand not in video"
+   - The left and right feet are the wrong way round (this often happens when you film from the front)
+     -> check "Swap left and right feet"
+   - You know the song's BPM
+     -> enter it in "BPM" (used for same-foot runs; if empty, it is estimated from your steps)
+
+7. If you have a camera on your feet and a camera from the side (a stream layout, or two separate videos),
+   choose "Two cameras" in "+ Add video". The side camera sees your upper body, so the balance point is more accurate.
+   (Only for playing while holding the bar. Skeleton detection for the side camera takes about 1 hour
+    for a 2.5-minute video. See README.en.md for details.)
 
 
 # How to quit
