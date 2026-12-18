@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<title>DDR 踩法標註</title>
+<style>
+  :root { --bg:#0d1117; --panel:#161b22; --line:#2d333b; --ink:#e6edf3; --dim:#8b949e; --acc:#39ff88; --l:#4da3ff; --r:#ff5c7a; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.5 "Segoe UI","Noto Sans TC","Microsoft JhengHei",sans-serif; }
+  header { display:flex; gap:16px; align-items:center; padding:10px 16px; border-bottom:1px solid var(--line); }
+  header h1 { font-size:16px; margin:0; letter-spacing:.05em; }
+  select, button { background:var(--panel); color:var(--ink); border:1px solid var(--line); border-radius:6px; padding:5px 10px; font:inherit; }
+  button:hover { border-color:var(--acc); }
+  main { display:grid; grid-template-columns:minmax(0,1fr) 340px; gap:16px; padding:16px; }
+  .stage { position:relative; background:#000; border-radius:8px; overflow:hidden; width:fit-content; max-width:100%; margin:0 auto; }
+  video { display:block; max-width:100%; max-height:calc(100vh - 140px); width:auto; height:auto; min-width:320px; }
+  canvas { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; }
+  .side { display:flex; flex-direction:column; gap:12px; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:12px 14px; }
+  .big { font-size:44px; line-height:1; color:var(--acc); }
+  .row { display:flex; gap:8px; flex-wrap:wrap; }
+  .opt { flex:1; min-width:84px; text-align:center; padding:8px 4px; border-radius:6px; border:1px solid var(--line); cursor:pointer; user-select:none; }
+  .opt kbd { display:block; color:var(--dim); font-size:12px; }
+  .opt.on { border-color:var(--acc); background:#123322; }
+  .opt.L.on { border-color:var(--l); background:#10243d; }
+  .opt.R.on { border-color:var(--r); background:#3a1420; }
+  .dim { color:var(--dim); font-size:13px; }
+  .bar { height:6px; background:var(--line); border-radius:3px; overflow:hidden; }
+  .bar > i { display:block; height:100%; background:var(--acc); width:0; }
+  kbd { font-family:Consolas,monospace; }
+  .saved { color:var(--acc); }
+</style>
+</head>
+<body>
+<header>
+  <h1>DDR 踩法標註</h1>
+  <select id="vidSel"></select>
+  <span id="prog" class="dim"></span>
+  <span id="save" class="dim"></span>
+</header>
+<main>
+  <div>
+    <div class="stage"><video id="v" muted playsinline preload="auto"></video><canvas id="c"></canvas></div>
+    <div class="dim" style="margin-top:8px">
+      影片會自動在這一步前後循環播放。綠色圓圈＝這一步大概的位置，箭頭板亮的那一瞬間圓圈會變實心。
+      <kbd>Space</kbd> 暫停／播放　<kbd>,</kbd> <kbd>.</kbd> 暫停時逐格　<kbd>Q</kbd> <kbd>E</kbd> 慢／快　<kbd>←</kbd> <kbd>→</kbd> 上一題／下一題
+    </div>
+  </div>
+  <div class="side">
+    <div class="card">
+      <div class="dim">這一步踩的箭頭</div>
+      <div class="big" id="panel">–</div>
+      <div class="dim" id="tinfo"></div>
+      <div class="bar" style="margin-top:8px"><i id="barI"></i></div>
+    </div>
+    <div class="card">
+      <div style="margin-bottom:6px">哪隻腳踩的？<span class="dim" id="footHint"></span></div>
+      <div class="row" id="footRow">
+        <div class="opt L" data-k="foot" data-v="L">左腳<kbd>A</kbd></div>
+        <div class="opt R" data-k="foot" data-v="R">右腳<kbd>D</kbd></div>
+        <div class="opt" data-k="foot" data-v="?">看不清<kbd>S</kbd></div>
+      </div>
+    </div>
+    <div class="card">
+      <div style="margin-bottom:6px">先碰到踏板的是？</div>
+      <div class="row" id="partRow">
+        <div class="opt" data-k="part" data-v="heel">腳跟<kbd>J</kbd></div>
+        <div class="opt" data-k="part" data-v="flat">全腳<kbd>K</kbd></div>
+        <div class="opt" data-k="part" data-v="toe">腳尖<kbd>L</kbd></div>
+        <div class="opt" data-k="part" data-v="?">看不清<kbd>;</kbd></div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="row">
+        <div class="opt" data-k="cross" data-v="1">交叉步（腳交叉）<kbd>X</kbd></div>
+        <div class="opt" data-k="bad" data-v="1">這步其實沒踩／不是這板<kbd>Z</kbd></div>
+      </div>
+    </div>
+    <div class="card dim" id="speed"></div>
+    <div class="row"><button id="prev">← 上一題</button><button id="next">下一題 →</button><button id="skipTo">跳到第一個沒標的</button></div>
+  </div>
+</main>
+<script>
+const $ = s => document.querySelector(s);
+const v = $('#v'), cv = $('#c'), ctx = cv.getContext('2d');
+const SPEEDS = [0.1, 0.25, 0.5, 1];
+let speedI = 1, T = null, labels = {}, cur = 0, saveTimer = null;
+const PRE = 0.45, POST = 0.35;
+
+async function init() {
+  const idx = await (await fetch('/tasks/index.json')).json();
+  $('#vidSel').innerHTML = idx.map(x => `<option value="${x.vid}">${x.label} (${x.n})</option>`).join('');
+  const q = new URLSearchParams(location.search).get('vid');
+  if (q) $('#vidSel').value = q;
+  $('#vidSel').onchange = () => load($('#vidSel').value);
+  await load($('#vidSel').value);
+}
+async function load(vid) {
+  T = await (await fetch(`/tasks/${encodeURIComponent(vid)}.json`)).json();
+  const r = await fetch(`/labels/${encodeURIComponent(vid)}.json`);
+  labels = r.ok ? (await r.json()).labels || {} : {};
+  v.src = T.video;
+  history.replaceState(null, '', `?vid=${encodeURIComponent(vid)}`);
+  cur = firstTodo();
+  show();
+}
+const task = () => T.tasks[cur];
+const key = t => String(t.frame);
+const lab = () => (labels[key(task())] ||= {});
+function done(l) { return l && (l.part || l.bad); }
+const footOf = (t, l) => (l && l.foot) || t.foot_pred;
+function firstTodo() { const i = T.tasks.findIndex(t => !done(labels[key(t)])); return i < 0 ? 0 : i; }
+function show() {
+  const t = task();
+  $('#panel').textContent = t.panel;
+  $('#tinfo').textContent = `第 ${cur + 1} / ${T.tasks.length} 題　${t.t.toFixed(2)} 秒（第 ${t.frame} 幀）`;
+  const n = T.tasks.filter(x => done(labels[key(x)])).length;
+  $('#prog').textContent = `已標 ${n} / ${T.tasks.length}`;
+  $('#barI').style.width = (100 * n / T.tasks.length) + '%';
+  const l = labels[key(t)] || {};
+  const shown = { ...l, foot: footOf(t, l) };
+  document.querySelectorAll('.opt').forEach(o => o.classList.toggle('on', String(shown[o.dataset.k]) === o.dataset.v));
+  $('#footHint').textContent = l.foot ? '（你改過）' : (t.foot_pred ? '（程式判斷，錯了再改）' : '');
+  $('#speed').textContent = `播放速度 ${SPEEDS[speedI]}×`;
+  v.playbackRate = SPEEDS[speedI];
+  v.currentTime = Math.max(0, t.t - PRE);
+  v.play().catch(() => {});
+}
+function set(k, val) {
+  const l = lab();
+  if (k === 'cross' || k === 'bad') l[k] = l[k] ? 0 : 1; else l[k] = val;
+  queueSave();
+  show();
+  if (k === 'part' && l.part) setTimeout(() => go(1), 250);
+}
+function go(d) { cur = Math.min(T.tasks.length - 1, Math.max(0, cur + d)); show(); }
+function queueSave() {
+  $('#save').textContent = '儲存中…'; $('#save').className = 'dim';
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(async () => {
+    const r = await fetch(`/save/${encodeURIComponent(T.vid)}`, { method: 'POST', body: JSON.stringify({ vid: T.vid, key: 'frame', labels }) });
+    $('#save').textContent = r.ok ? '已儲存' : '儲存失敗！'; $('#save').className = r.ok ? 'saved' : '';
+  }, 300);
+}
+function draw() {
+  requestAnimationFrame(draw);
+  if (!T || !v.videoWidth) return;
+  cv.width = v.clientWidth; cv.height = v.clientHeight;
+  const t = task();
+  if (!v.paused && v.currentTime > t.t + POST) v.currentTime = Math.max(0, t.t - PRE);
+  ctx.clearRect(0, 0, cv.width, cv.height);
+  if (t.img) {
+    const s = cv.width / T.width, x = t.img[0] * s, y = t.img[1] * s;
+    const near = Math.abs(v.currentTime - t.t) < 1 / T.fps * 1.5;
+    ctx.lineWidth = 3; ctx.strokeStyle = '#39ff88'; ctx.fillStyle = 'rgba(57,255,136,.45)';
+    ctx.beginPath(); ctx.arc(x, y, 26, 0, 7); near ? ctx.fill() : 0; ctx.stroke();
+  }
+  ctx.fillStyle = 'rgba(0,0,0,.55)'; ctx.fillRect(8, 8, 150, 26);
+  ctx.fillStyle = '#fff'; ctx.font = '14px Consolas';
+  ctx.fillText(`${(v.currentTime - t.t >= 0 ? '+' : '') + (v.currentTime - t.t).toFixed(2)} s`, 16, 26);
+}
+document.addEventListener('keydown', e => {
+  if (e.target.tagName === 'SELECT') return;
+  const k = e.key.toLowerCase();
+  const map = { a: ['foot', 'L'], d: ['foot', 'R'], s: ['foot', '?'], j: ['part', 'heel'], k: ['part', 'flat'],
+                l: ['part', 'toe'], ';': ['part', '?'], x: ['cross'], z: ['bad'] };
+  if (map[k]) { set(...map[k]); e.preventDefault(); return; }
+  if (k === 'arrowright' || k === 'enter') go(1);
+  else if (k === 'arrowleft') go(-1);
+  else if (k === ' ') { v.paused ? v.play() : v.pause(); }
+  else if (k === ',' && v.paused) v.currentTime -= 1 / T.fps;
+  else if (k === '.' && v.paused) v.currentTime += 1 / T.fps;
+  else if (k === 'q') { speedI = Math.max(0, speedI - 1); show(); }
+  else if (k === 'e') { speedI = Math.min(SPEEDS.length - 1, speedI + 1); show(); }
+  else return;
+  e.preventDefault();
+});
+document.querySelectorAll('.opt').forEach(o => o.onclick = () => set(o.dataset.k, o.dataset.v));
+$('#prev').onclick = () => go(-1); $('#next').onclick = () => go(1);
+$('#skipTo').onclick = () => { cur = firstTodo(); show(); };
+requestAnimationFrame(draw);
+init();
+</script>
+</body>
+</html>

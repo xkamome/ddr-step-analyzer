@@ -1,0 +1,22 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["items"],
+  "properties": {
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["image", "foot", "part", "confidence", "note"],
+        "properties": {
+          "image": {"type": "string"},
+          "foot": {"type": "string", "enum": ["L", "R", "?"]},
+          "part": {"type": "string", "enum": ["heel", "flat", "toe", "?"]},
+          "confidence": {"type": "string", "enum": ["high", "medium", "low"]},
+          "note": {"type": "string"}
+        }
+      }
+    }
+  }
+}

@@ -25,20 +25,25 @@ const stepAt = (s, i) => S.A.steps.find(x => x.foot === s && x.frame <= i && x.e
 
 // ───────── 影片清單 ─────────
 async function loadList(keep = true) {
+  const prev = Object.fromEntries((S.list || []).map(v => [v.id, v.status]));
   const r = await fetch('/api/videos'); S.list = await r.json();
   renderList(keep);
-  const busy = S.list.some(v => v.status !== 'done' && v.status !== 'error');
+  // 開著的主影片：它的側面鏡頭剛分析完 → 重新載入（主影片會改用雙鏡頭重心）
+  const me = S.list.find(v => v.id === S.id), sid = me && me.pair && me.pair.side;
+  if (sid && prev[sid] && prev[sid] !== 'done' && (S.list.find(v => v.id === sid) || {}).status === 'done') openVideo(S.id);
+  else renderPair();
+  const busy = S.list.some(v => !['done', 'error', 'colab'].includes(v.status));
   clearTimeout(S.poll); if (busy) S.poll = setTimeout(() => loadList(), 3000);
 }
+const statusText = v => t('st.' + v.status) + (v.progress ? ` ${Math.round(v.progress * 100)}%` : '') +
+  (v.eta ? t('st.eta', { m: Math.ceil(v.eta / 60) }) : '');
 function renderList(keep = true) {
   const sel = $('#videoSel'); const cur = keep ? S.id : null;
   sel.innerHTML = '';
   for (const v of S.list) {
     const o = document.createElement('option'); o.value = v.id;
-    const st = v.status === 'done' ? '' : v.status === 'error' ? t('st.error')
-      : t('paren', { x: t('st.' + v.status) + (v.progress ? ` ${Math.round(v.progress * 100)}%` : '') +
-        (v.eta ? t('st.eta', { m: Math.ceil(v.eta / 60) }) : '') });
-    o.textContent = (v.name || v.id) + st; o.disabled = v.status !== 'done';
+    const st = v.status === 'done' ? '' : v.status === 'error' ? t('st.error') : t('paren', { x: statusText(v) });
+    o.textContent = (v.pair && v.pair.role === 'side' ? t('list.side') : '') + (v.name || v.id) + st; o.disabled = v.status !== 'done';
     sel.appendChild(o);
   }
   const target = cur && S.list.find(v => v.id === cur) ? cur : (S.list.find(v => v.status === 'done') || {}).id;
@@ -47,7 +52,7 @@ function renderList(keep = true) {
 $('#videoSel').onchange = e => openVideo(e.target.value);
 
 async function openVideo(id) {
-  S.id = id; S.A = null; S.calib = null; S.ev = null; setCalibUI(false); setOptsUI();
+  S.id = id; S.A = null; S.calib = null; S.ev = null; setCalibUI(false); setOptsUI(); renderPair();
   $('#empty').textContent = t('loading'); $('#empty').hidden = false;
   const r = await fetch(`/api/videos/${id}/analysis`);
   if (!r.ok) { $('#empty').textContent = L((await r.json()).detail) || t('load.fail'); return; }
@@ -72,11 +77,16 @@ function setOptsUI() {
   $('#optLights').checked = C.lights !== false;
   $('#optHideL').checked = arms.includes('L');
   $('#optHideR').checked = arms.includes('R');
+  $('#optSwap').checked = C.swap_feet === true;
+  const T = S.A.tempo || {};
+  $('#optBpm').value = T.source === 'user' ? T.bpm : '';
+  $('#optBpm').placeholder = T.bpm ? t('opt.bpmEst', { b: T.bpm }) : '';
 }
 async function saveOpts() {
-  const id = S.id, boxes = ['#optLights', '#optHideL', '#optHideR'].map(s => $(s));
+  const id = S.id, boxes = ['#optLights', '#optHideL', '#optHideR', '#optSwap', '#optBpm'].map(s => $(s));
   const body = { lights: $('#optLights').checked,
-    hidden_arms: [['L', '#optHideL'], ['R', '#optHideR']].filter(([, s]) => $(s).checked).map(([k]) => k) };
+    hidden_arms: [['L', '#optHideL'], ['R', '#optHideR']].filter(([, s]) => $(s).checked).map(([k]) => k),
+    swap_feet: $('#optSwap').checked, bpm: +$('#optBpm').value || null };
   boxes.forEach(b => b.disabled = true); $('#optBusy').hidden = false;
   try {
     const r = await fetch(`/api/videos/${id}/options`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
@@ -87,14 +97,22 @@ async function saveOpts() {
     boxes.forEach(b => b.disabled = false); $('#optBusy').hidden = true;
   }
 }
-['#optLights', '#optHideL', '#optHideR'].forEach(s => $(s).onchange = saveOpts);
+['#optLights', '#optHideL', '#optHideR', '#optSwap', '#optBpm'].forEach(s => $(s).onchange = saveOpts);
 
 // ───────── 俯視圖用的腳：固定鞋長、對準施力部位、步與步之間平滑移動 ─────────
 // 分析用的「腳長延伸」是亮燈判定的寬容範圍（會讓腳看起來約 38 cm），畫圖時不用它，
 // 改用骨架量到的腳長中位數 × 1.1（鞋子比腳長一點）。
 const SHOE_MARGIN = 1.1, SHOE_W = 0.38, MOVE_S = 0.35;
+// 腳的方向：9 版起用分析給的 show_vec（腳跟抬高補償過頭時已修正）；null＝方向不可靠（ang 為 null，之後借鄰近步或不畫方向）；
+// 舊版沒有這個欄位 → 用 heel_pad→toe_pad。
 function footPose(s, Lf) {
-  const hx = s.heel_pad[0], hy = s.heel_pad[1], tx = s.toe_pad[0], ty = s.toe_pad[1];
+  const tx = s.toe_pad[0], ty = s.toe_pad[1];
+  const has = 'show_vec' in s, sv = s.show_vec;
+  if (has && !sv) {
+    const p = s.pad && s.pad[0] != null && s.part && s.part !== '未碰到' ? s.pad : s.toe_pad;
+    return { cx: p[0], cy: p[1], ang: null };
+  }
+  const hx = has ? tx - sv[0] : s.heel_pad[0], hy = has ? ty - sv[1] : s.heel_pad[1];
   let ux = tx - hx, uy = ty - hy; const n = Math.hypot(ux, uy) || 1; ux /= n; uy /= n;
   let cx = (hx + tx) / 2, cy = (hy + ty) / 2;
   if (s.pad && s.pad[0] != null && s.part && s.part !== '未碰到') {
@@ -107,16 +125,26 @@ function footPose(s, Lf) {
 function buildFootTracks(A) {
   const n = A.frames.t.length, fps = A.fps || 30;
   const ok = s => s.heel_pad && s.heel_pad[0] != null && s.toe_pad && s.toe_pad[0] != null;
-  const lens = A.steps.filter(ok).map(s => Math.hypot(s.toe_pad[0] - s.heel_pad[0], s.toe_pad[1] - s.heel_pad[1])).sort((a, b) => a - b);
-  const Lf = SHOE_MARGIN * (lens.length ? lens[Math.floor(lens.length / 2)] : 0.85);
+  const lens = A.steps.filter(ok).map(s => 'show_vec' in s ? (s.show_vec ? Math.hypot(...s.show_vec) : null)
+    : Math.hypot(s.toe_pad[0] - s.heel_pad[0], s.toe_pad[1] - s.heel_pad[1])).filter(v => v != null).sort((a, b) => a - b);
+  const med = lens.length ? lens[Math.floor(lens.length / 2)] : 0.85;
+  const Lf = SHOE_MARGIN * (med >= 0.35 && med <= 1.15 ? med : 0.85);   // 投影失真（腳長不合理）時用一般鞋長
   A.shoeLen = Lf;
-  A.track = {};
+  A.track = {}; A.stepPose = new Map();   // 每一步的腳（含借來的方向），事件圖也用
   for (const f of ['L', 'R']) {
     const ss = A.steps.filter(s => s.foot === f && ok(s)).sort((a, b) => a.frame - b.frame);
     const tr = new Array(n).fill(null);
     const P = ss.map(s => ({ ...footPose(s, Lf), s }));
-    const lerpAng = (a, b, k) => { let d = b - a; while (d > Math.PI) d -= 2 * Math.PI; while (d < -Math.PI) d += 2 * Math.PI; return a + d * k; };
+    // 方向不可靠的步：借 1 秒內同一隻腳最近一步的方向；都沒有就不畫方向
     P.forEach((p, k) => {
+      if (p.ang != null) return;
+      let best = null;
+      for (const q of P) if (q.ang != null && !q.borrowed && Math.abs(q.s.frame - p.s.frame) <= fps && (!best || Math.abs(q.s.frame - p.s.frame) < Math.abs(best.s.frame - p.s.frame))) best = q;
+      if (best) { Object.assign(p, footPose({ ...p.s, show_vec: best.s.show_vec }, Lf)); p.borrowed = 1; }   // 用借來的方向重新對齊踩的部位
+    });
+    const lerpAng = (a, b, k) => { if (a == null || b == null) return k < 0.5 ? a : b; let d = b - a; while (d > Math.PI) d -= 2 * Math.PI; while (d < -Math.PI) d += 2 * Math.PI; return a + d * k; };
+    P.forEach((p, k) => {
+      A.stepPose.set(p.s, p);
       for (let i = p.s.frame; i <= Math.min(n - 1, p.s.end); i++) tr[i] = { ...p, air: 0 };
       const q = P[k + 1];
       const g0 = p.s.end + 1, g1 = q ? q.s.frame - 1 : n - 1;
@@ -139,6 +167,13 @@ function buildFootTracks(A) {
 const SHOE = [[-0.5, 0], [-0.47, 0.5], [-0.36, 0.78], [-0.12, 0.72], [0.12, 0.86], [0.3, 1.0], [0.43, 0.85], [0.5, 0.4],
   [0.49, -0.2], [0.4, -0.72], [0.22, -0.9], [0.0, -0.8], [-0.2, -0.7], [-0.38, -0.72], [-0.47, -0.45]];
 function drawShoe(g, P, pose, foot, Lf, { alpha = 0.85, heelUp = false, outline = '#fff', dashed = false } = {}) {
+  if (pose.ang == null) {                                // 方向不可靠：只畫落點（圓），不畫腳跟腳尖
+    const [x, y] = P(pose.cx, pose.cy), [x2, y2] = P(pose.cx + SHOE_W * Lf / 2, pose.cy);   // 踏板轉 90° 時 x 差為 0，用距離
+    g.beginPath(); g.arc(x, y, Math.max(4, Math.hypot(x2 - x, y2 - y)), 0, 7);
+    g.fillStyle = COL[foot]; g.globalAlpha = alpha; g.fill(); g.globalAlpha = 1;
+    g.strokeStyle = outline; g.lineWidth = 1.5; g.setLineDash(dashed ? [3, 3] : []); g.stroke(); g.setLineDash([]);
+    return;
+  }
   const ux = Math.cos(pose.ang), uy = Math.sin(pose.ang);
   const side = foot === 'L' ? 1 : -1;                    // 大拇趾側朝向另一隻腳
   const vx = -uy * side, vy = ux * side, W = SHOE_W * Lf / 2;
@@ -158,14 +193,14 @@ function renderAll() {
   b.push(v.mode === 'homography' ? [t('b.homo')] : v.mode === 'side' ? [t('b.side'), 1] : [t('b.none'), 1]);
   b.push([{ manual: t('b.manual'), 'auto-glow': t('b.glow'), 'auto-feet': t('b.feet') }[A.calibration.source] || t('b.nocal'),
     A.calibration.source === 'auto-feet']);
-  b.push([v.com_mode === 'trunk' ? t('b.trunk') : t('b.pelvis'), v.com_mode !== 'trunk']);
+  b.push(v.com_fusion ? [t('b.fused')] : [v.com_mode === 'trunk' ? t('b.trunk') : t('b.pelvis'), v.com_mode !== 'trunk']);
   const ae = v.arm_est_pct;
   if (ae) for (const sd of ['R', 'L']) if (ae[sd] >= 20) b.push([t('b.armEst', { s: t('foot.' + sd + 'h'), p: Math.round(ae[sd]) }), 1]);
   if (A.calibration.lights === false) b.push([t('b.noLights'), 1]);
   else if (A.calibration.model_only_steps > 0) b.push([t('b.modelSteps', { n: A.calibration.model_only_steps }), 1]);
   b.push([t('b.steps', { n: A.metrics.steps, r: A.metrics.steps_per_s ?? '-' })]);
   $('#badges').innerHTML = b.map(([s, hl]) => `<span class="badge${hl ? ' hl' : ''}">${esc(s)}</span>`).join('');
-  renderAdvice(); renderEvents(); renderSteps(); renderMetrics(); renderEvSel(); updPadRotBtn(); redraw();
+  renderAdvice(); renderEvents(); renderRuns(); renderSteps(); renderMetrics(); renderEvSel(); updPadRotBtn(); renderPair(); redraw();
 }
 
 // ───────── 幀索引 ─────────
@@ -288,7 +323,7 @@ function drawOverlay() {
       const a = M.f([h[0] - fe[0] * v[0], h[1] - fe[0] * v[1]]), b = M.f([tp[0] + fe[1] * v[0], tp[1] + fe[1] * v[1]]);
       const st = stepAt(s, i);
       g.strokeStyle = COL[s]; g.lineWidth = 5; g.globalAlpha = 0.45; g.lineCap = 'round';
-      if (st && st.heel_up) g.setLineDash([6, 5]);
+      // 腳跟離地不再顯示（見 analyze.py 說明）
       g.beginPath(); g.moveTo(...a); g.lineTo(...b); g.stroke(); g.globalAlpha = 1; g.setLineDash([]);
     }
   }
@@ -430,7 +465,7 @@ function drawFootOnPad(g, P, st, col, width, alpha) {
   const h = P(he[0] ?? 0, he[1]), q = P(te[0] ?? 0, te[1]), m = [(h[0] + q[0]) / 2, (h[1] + q[1]) / 2];
   g.strokeStyle = col; g.lineWidth = width; g.lineCap = 'round'; g.globalAlpha = alpha;
   // 腳跟離地：後半段畫虛線
-  g.setLineDash(st.heel_up ? [4, 4] : []);
+  g.setLineDash([]);
   g.beginPath(); g.moveTo(...h); g.lineTo(...m); g.stroke(); g.setLineDash([]);
   g.beginPath(); g.moveTo(...m); g.lineTo(...q); g.stroke(); g.globalAlpha = 1;
 }
@@ -504,8 +539,8 @@ function drawPad() {
     const seqSteps = A.steps.filter(s => s.t >= ev.t0 - 0.5 && s.t <= ev.t1 + 0.1);
     seqSteps.forEach((s, n) => {
       if (!s.heel_pad || s.heel_pad[0] == null) return;
-      const pose = footPose(s, A.shoeLen);
-      drawShoe(g, PF, pose, s.foot, A.shoeLen, { alpha: 0.45, heelUp: s.heel_up, outline: 'rgba(255,255,255,.5)' });
+      const pose = (A.stepPose && A.stepPose.get(s)) || footPose(s, A.shoeLen);
+      drawShoe(g, PF, pose, s.foot, A.shoeLen, { alpha: 0.45, heelUp: false, outline: 'rgba(255,255,255,.5)' });
       const [x, y] = PF(pose.cx, pose.cy);
       g.fillStyle = '#fff'; g.font = 'bold 11px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
       g.fillText(String(n + 1), x, y);
@@ -531,7 +566,7 @@ function drawPad() {
     const pose = A.track[s][i]; if (!pose) continue;
     const planted = pose.air === 0 && !pose.idle;
     drawShoe(g, PF, pose, s, A.shoeLen, { alpha: planted ? 0.9 : 0.35 + 0.25 * (1 - pose.air),
-      heelUp: planted && pose.s.heel_up, dashed: !planted, outline: planted ? '#fff' : COL[s] });
+      heelUp: false, dashed: !planted, outline: planted ? '#fff' : COL[s] });
     const st = planted ? pose.s : null;
     if (st && st.pad && st.pad[0] != null && st.part && st.part !== '未碰到') {
       const c = PF(st.pad[0], st.pad[1]); g.strokeStyle = '#fff'; g.lineWidth = 2;
@@ -608,7 +643,7 @@ function drawCharts() {
       (A.events || []).forEach((e, n) => {
         if (e.t1 < t0 || e.t0 > t1) return;
         const xa = Math.max(L, X(e.t0 - 0.05)), xb = Math.min(w - Rm, X(e.t1 + 0.05));
-        const sel = S.ev && S.ev.frame === e.frame;
+        const sel = S.ev && !S.ev.run && S.ev.frame === e.frame;
         g.fillStyle = sel ? 'rgba(244,114,182,.35)' : 'rgba(244,114,182,.16)'; g.fillRect(xa, top, Math.max(3, xb - xa), lh);
         g.fillStyle = COL.ev; g.textAlign = 'center'; g.fillText('#' + (n + 1), (xa + xb) / 2, top + lh - 7);
       });
@@ -660,7 +695,6 @@ function drawCharts() {
           const xa = Math.max(L, X(st.t)), xb = Math.min(w - Rm, X(te));
           g.globalAlpha = st.from_light ? 0.6 : 1;
           g.fillRect(xa, top + rh * r + 2, Math.max(2, xb - xa), rh - 4); g.globalAlpha = 1;
-          if (st.heel_up) { g.fillStyle = '#fff'; g.fillRect(xa, top + rh * r + 2, Math.max(2, xb - xa), 2); }
           if (xb - xa > 12) { g.fillStyle = '#0b0d12'; g.textAlign = 'center'; g.fillText(tv(st.panel)?.[0] || '', (xa + xb) / 2, top + rh * r + rh / 2); }
         }
       });
@@ -687,7 +721,6 @@ function drawNow() {
     let txt = t('now.moving');
     if (st) {
       txt = `${t('now.planted')} <b>${esc(tv(st.panel) || '-')}</b>` + (st.part ? t('paren', { x: esc(tv(st.part)) }) : '') + (st.lit ? t('now.lit') : '');
-      if (st.heel_lift != null) txt += t('p.sep') + (st.heel_up ? t('now.heelUp', { h: st.heel_lift }) : t('now.heelDown'));
       if (st.conf) txt += t('p.sep') + t('now.conf', { c: t('conf.' + st.conf) });
     }
     parts.push(`${t('foot.' + s)}${t('p.colon')}${txt}`);
@@ -720,10 +753,10 @@ function renderEvents() {
   html += '<div class="evlist">' + E.map((e, n) => {
     const causes = e.causes.length ? e.causes.map(c => `<span class="chip">${t('ev.c.' + c)}</span>`).join('') : `<span class="chip dim">${t('ev.noCause')}</span>`;
     const pnl = p => (!p || /^[←↓↑→]$/.test(p) ? p || '' : ' ' + tv(p));     // 箭頭直接接在左右後面，其他（中央、角落）空一格
-    const seq = e.seq.map(s => `<span class="sq ${s.foot}">${s.foot === 'L' ? t('short.L') : t('short.R')}${esc(pnl(s.panel))}${s.heel_up ? '˄' : ''}</span>`).join('');
-    const sel = S.ev && S.ev.frame === e.frame ? ' sel' : '';
+    const seq = e.seq.map(s => `<span class="sq ${s.foot}">${s.foot === 'L' ? t('short.L') : t('short.R')}${esc(pnl(s.panel))}</span>`).join('');
+    const sel = S.ev && !S.ev.run && S.ev.frame === e.frame ? ' sel' : '';
     return `<div class="evrow${sel}" data-k="${n}">
-      <div class="evh"><b>#${n + 1}</b> ${fmt(e.t)}　${dirTxt(e.dir === 'pos' ? AN.pos : AN.neg)} <b>${e.dev_cm} cm</b>　<span class="dim">${t('ev.type.' + e.type)}</span></div>
+      <div class="evh">${e.alert ? `<span class="alert">${t('ev.alert')}</span> ` : ''}<b>#${n + 1}</b> ${fmt(e.t)}　${dirTxt(e.dir === 'pos' ? AN.pos : AN.neg)} <b>${e.dev_cm} cm</b>　<span class="dim">${t('ev.type.' + e.type)}</span></div>
       <div>${causes}</div><div class="seq">${seq}</div></div>`;
   }).join('') + '</div>';
   if (ST.causes && Object.keys(ST.causes).length) {
@@ -738,19 +771,36 @@ function renderEvents() {
   $('#tab-events').innerHTML = html;
   document.querySelectorAll('.evrow').forEach(row => row.onclick = () => selectEvent(E[+row.dataset.k], +row.dataset.k));
 }
+function renderRuns() {
+  const R = S.A.same_foot || [], T = S.A.tempo || {};
+  let html = `<p class="note" style="margin-top:0">${t('run.desc', { b: T.bpm ?? '-', src: t('run.src.' + (T.source || 'none')), n: R.length })}</p>`;
+  if (!R.length) { $('#tab-runs').innerHTML = html + `<p class="note">${t('run.none')}</p>`; return; }
+  html += '<div class="evlist">' + R.map((r, n) => {
+    const seq = r.seq.map(s => `<span class="sq ${s.foot}">${s.foot === 'L' ? t('short.L') : t('short.R')}${esc(s.panel || '')}</span>`).join('');
+    const sel = S.ev && S.ev.run && S.ev.frame === r.frame ? ' sel' : '';
+    return `<div class="evrow run${sel}" data-k="${n}">
+      <div class="evh"><b>#${n + 1}</b> ${fmt(r.t)}　${r.foot === 'L' ? t('short.L') : t('short.R')} ×${r.n}　<span class="chip">${t('run.kind.' + r.kind)}</span>${r.suspect ? `<span class="chip dim">${t('run.suspect')}</span>` : ''}</div>
+      <div class="seq">${seq}　<span class="dim">${r.gap_ms.join(' / ')} ms</span></div></div>`;
+  }).join('') + '</div>';
+  $('#tab-runs').innerHTML = html;
+  document.querySelectorAll('#tab-runs .evrow').forEach(row => row.onclick = () => {
+    const r = R[+row.dataset.k];
+    selectEvent({ ...r, f0: r.frame, run: true, lbl: t('run.selected', { k: +row.dataset.k + 1 }) }, +row.dataset.k);
+  });
+}
 function selectEvent(e, k) {
   S.ev = { ...e, k };
   video.pause();
   $('#rate').value = '0.25'; video.playbackRate = 0.25;
   video.currentTime = Math.max(0, e.t0 - 0.6);
-  renderEvents(); renderEvSel(); redraw();
+  renderEvents(); renderRuns(); renderEvSel(); redraw();
   video.play();
 }
 function renderEvSel() {
   const on = !!S.ev; $('#evSel').hidden = !on;
-  if (on) $('#evSelLbl').textContent = t('ev.selected', { k: S.ev.k + 1 });
+  if (on) $('#evSelLbl').textContent = S.ev.lbl || t('ev.selected', { k: S.ev.k + 1 });
 }
-$('#evClear').onclick = () => { S.ev = null; renderEvents(); renderEvSel(); redraw(); };
+$('#evClear').onclick = () => { S.ev = null; renderEvents(); renderRuns(); renderEvSel(); redraw(); };
 
 function renderMetrics() {
   const M = S.A.metrics, AN = S.A.view.com_axis_names;
@@ -760,10 +810,11 @@ function renderMetrics() {
     [t('m.comAxis'), M.com_axis ? tv(M.com_axis) : null, ''],
     [t('m.comSway'), M.com_sway, t('u.panel') + (M.com_sway_cm != null ? t('paren', { x: `≈${M.com_sway_cm} cm` }) : '')],
     [t('m.comBias'), M.com_bias, t('u.panel') + pos], [t('m.comRel'), M.com_rel_feet, t('u.panel') + pos],
-    [t('m.comCenter'), M.com_center_pct, ' %'], [t('m.events'), M.events, t('u.events')],
+    [t('m.comCenter'), M.com_center_pct, ' %'],
+    [t('m.comConf'), M.com_conf != null ? Math.round(M.com_conf * 100) : null, ' %'], [t('m.events'), M.events, t('u.events')],
     [t('m.bounce'), M.bounce_pct, t('u.pctLeg')], [t('m.liftMed'), M.lift_cm_median, ' cm'], [t('m.liftP90'), M.lift_cm_p90, ' cm'],
     [t('m.liftL'), M.lift_cm_L, ' cm'], [t('m.liftR'), M.lift_cm_R, ' cm'], [t('m.knee'), M.knee_stance_deg, '°'],
-    [t('m.heelUp'), M.heel_up_pct, ' %'], [t('m.edge'), M.edge_pct, ' %'], [t('m.off'), M.offpanel_pct, ' %'],
+    [t('m.edge'), M.edge_pct, ' %'], [t('m.off'), M.offpanel_pct, ' %'],
   ].filter(r => r[1] != null);
   let html = '<table>' + rows.map(([k, v, u]) => `<tr><td>${k}</td><td>${esc(v)}${u}</td></tr>`).join('') + '</table>';
   if (M.hand_hold) html += `<p class="note">${t('m.hold', { l: M.hand_hold.L ?? '-', r: M.hand_hold.R ?? '-' })}</p>`;
@@ -825,6 +876,7 @@ function tick() {
     }
     // 事件慢放：播到事件結束後 0.6 秒自動暫停
     if (S.ev && !video.paused && video.currentTime > S.ev.t1 + 0.6) video.pause();
+    syncSide();
   }
   requestAnimationFrame(tick);
 }
@@ -1031,23 +1083,228 @@ $('#calibReset').onclick = async () => {
 };
 
 // ───────── 新增影片 ─────────
-$('#addBtn').onclick = () => { $('#addErr').textContent = ''; $('#addDlg').showModal(); };
+// ───────── 新增影片：一台鏡頭／兩台鏡頭（直播合成畫面、兩支分開的影片）／為已分析的影片加上側面鏡頭 ─────────
+const AD = { side: null, paths: {}, pick: null };
+const addMode = () => AD.side ? 'side' : document.querySelector('[name=addMode]:checked').value;
+function openAdd(sideOf = null) {
+  AD.side = sideOf; AD.paths = {}; AD.pick = null;
+  $('#addForm').reset(); $('#addErr').textContent = '';
+  $('#addTitle').textContent = sideOf ? t('dlg.sideTitle') : t('dlg.title');
+  updAddUI(); $('#addDlg').showModal();
+}
+$('#addBtn').onclick = () => openAdd();
+function updAddUI() {
+  const m = addMode(), pick = m === 'composite' || (m === 'side' && $('#addSideComp').checked);
+  $('#addModeRow').hidden = m === 'side';
+  $('#sidePart').hidden = m !== 'separate';
+  $('#sideCompRow').hidden = m !== 'side';
+  $('#pickPart').hidden = !pick; $('#pickFoot').hidden = m !== 'composite';
+  $('#qRow').hidden = m === 'side'; $('#sidePoseRow').hidden = m === 'single';
+  $('#addModeHint').textContent = t('dlg.modeHint.' + m);
+  const lb = { single: '', composite: 'comp', separate: 'foot', side: 'side' }[m];
+  $('#addPathLbl').textContent = t(lb ? `dlg.${lb}Path` : 'dlg.path');
+  $('#addFileLbl').textContent = t(lb ? `dlg.${lb}File` : 'dlg.file');
+  $('#addDlg').classList.toggle('wide', pick);
+  if (!pick || (AD.pick && AD.pick.mode !== m)) AD.pick = null;
+  pickHint(); pickDraw();
+}
+document.querySelectorAll('[name=addMode]').forEach(r => r.onchange = updAddUI);
+$('#addSideComp').onchange = updAddUI;
+$('#addFile').onchange = () => { delete AD.paths['#addFile']; AD.pick = null; if (!$('#pickPart').hidden) loadPick(); else pickDraw(); };
+$('#addPath').onchange = () => { AD.pick = null; if (!$('#pickPart').hidden) loadPick(); else pickDraw(); };
+$('#addSideFile').onchange = () => { delete AD.paths['#addSideFile']; };
+
+async function pathOf(fileSel, pathSel) {        // 選了檔案就先上傳（只存檔），否則用輸入的路徑
+  const f = $(fileSel).files[0], p = $(pathSel).value.trim();
+  if (!f) return p || null;
+  if (!AD.paths[fileSel]) {
+    $('#addErr').textContent = t('dlg.uploading');
+    const fd = new FormData(); fd.append('file', f);
+    const r = await fetch('/api/upload_raw', { method: 'POST', body: fd });
+    if (!r.ok) throw new Error(L((await r.json()).detail) || t('dlg.fail'));
+    AD.paths[fileSel] = (await r.json()).path;
+    $('#addErr').textContent = '';
+  }
+  return AD.paths[fileSel];
+}
+
+// 框選：在直播合成畫面上拉出腳部格與側面格（同解析度會記住上次的排版）
+const PICK_COL = { foot: '#34d399', side: '#60a5fa' };
+async function loadPick() {
+  try {
+    const path = await pathOf('#addFile', '#addPath');
+    if (!path) { $('#addErr').textContent = t('dlg.need'); return; }
+    $('#addErr').textContent = t('dlg.loadingFrame');
+    const img = new Image(); img.src = `/api/frame?path=${encodeURIComponent(path)}&t=30`;
+    await img.decode();
+    $('#addErr').textContent = '';
+    const m = addMode(), keys = m === 'composite' ? ['foot', 'side'] : ['side'];
+    const pk = AD.pick = { img, keys, rects: {}, active: null, drag: null, path, mode: m };
+    const r = await fetch(`/api/layouts?w=${img.naturalWidth}&h=${img.naturalHeight}`);
+    const lay = r.ok ? await r.json() : null;
+    if (lay) keys.forEach(k => { if (lay[k]) pk.rects[k] = lay[k]; });
+    pk.active = keys.find(k => !pk.rects[k]) || null;
+    pickHint(); pickDraw();
+  } catch (e) { $('#addErr').textContent = t('dlg.frameFail') + String(e.message || e); }
+}
+$('#pickLoad').onclick = loadPick;
+const redrawRect = k => { const pk = AD.pick; if (!pk) return; pk.active = k; delete pk.rects[k]; pickHint(); pickDraw(); };
+$('#pickFoot').onclick = () => redrawRect('foot');
+$('#pickSide').onclick = () => redrawRect('side');
+function pickHint() {
+  const pk = AD.pick;
+  $('#pickHint').textContent = !pk ? t('dlg.pickHint.load') : pk.active ? t('dlg.pickHint.' + pk.active) : t('dlg.pickHint.done');
+}
+function pickDraw() {
+  const cv = $('#pickCanvas'), pk = AD.pick;
+  cv.hidden = !pk; if (!pk) return;
+  const W = pk.img.naturalWidth, H = pk.img.naturalHeight;
+  cv.width = W; cv.height = H;
+  const g = cv.getContext('2d'); g.drawImage(pk.img, 0, 0);
+  for (const k of pk.keys) {
+    const r = pk.rects[k]; if (!r) continue;
+    g.strokeStyle = PICK_COL[k]; g.lineWidth = Math.max(3, W / 300); g.strokeRect(r[0], r[1], r[2], r[3]);
+    g.font = `bold ${Math.round(W / 50)}px sans-serif`; g.textBaseline = 'top';
+    g.fillStyle = 'rgba(0,0,0,.6)'; g.fillRect(r[0], r[1], g.measureText(t('dlg.rect.' + k)).width + 16, W / 50 + 12);
+    g.fillStyle = PICK_COL[k]; g.fillText(t('dlg.rect.' + k), r[0] + 8, r[1] + 6);
+  }
+}
+const pickXY = e => { const cv = $('#pickCanvas'), b = cv.getBoundingClientRect(); return [(e.clientX - b.left) / b.width * cv.width, (e.clientY - b.top) / b.height * cv.height]; };
+$('#pickCanvas').onpointerdown = e => {
+  const pk = AD.pick; if (!pk || !pk.active) return;
+  pk.drag = pickXY(e); $('#pickCanvas').setPointerCapture(e.pointerId);
+};
+$('#pickCanvas').onpointermove = e => {
+  const pk = AD.pick; if (!pk || !pk.drag) return;
+  const [x0, y0] = pk.drag, [x1, y1] = pickXY(e);
+  pk.rects[pk.active] = [Math.min(x0, x1), Math.min(y0, y1), Math.abs(x1 - x0), Math.abs(y1 - y0)].map(Math.round);
+  pickDraw();
+};
+$('#pickCanvas').onpointerup = () => {
+  const pk = AD.pick; if (!pk || !pk.drag) return;
+  pk.drag = null;
+  const r = pk.rects[pk.active];
+  if (!r || r[2] < 64 || r[3] < 64) delete pk.rects[pk.active];
+  else pk.active = pk.keys.find(k => !pk.rects[k]) || null;
+  pickHint(); pickDraw();
+};
+
+const rectObj = r => ({ x: r[0], y: r[1], w: r[2], h: r[3] });
 $('#addGo').onclick = async e => {
   e.preventDefault();
-  const file = $('#addFile').files[0], path = $('#addPath').value.trim(), q = $('#addQ').value;
-  let r;
+  const m = addMode(), q = $('#addQ').value, sp = $('#addSidePose').value;
+  const post = (url, body) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   try {
-    if (file) {
-      const fd = new FormData(); fd.append('file', file); fd.append('quality', q);
-      $('#addErr').textContent = t('dlg.uploading');
-      r = await fetch('/api/upload', { method: 'POST', body: fd });
-    } else if (path) {
-      r = await fetch('/api/videos', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path, quality: q }) });
-    } else { $('#addErr').textContent = t('dlg.need'); return; }
-    if (!r.ok) { $('#addErr').textContent = L((await r.json()).detail) || t('dlg.fail'); return; }
+    let r;
+    if (m === 'single') {
+      const file = $('#addFile').files[0], path = $('#addPath').value.trim();
+      if (file) {
+        const fd = new FormData(); fd.append('file', file); fd.append('quality', q);
+        $('#addErr').textContent = t('dlg.uploading');
+        r = await fetch('/api/upload', { method: 'POST', body: fd });
+      } else if (path) r = await post('/api/videos', { path, quality: q });
+      else { $('#addErr').textContent = t('dlg.need'); return; }
+    } else {
+      const path = await pathOf('#addFile', '#addPath');
+      if (!path) { $('#addErr').textContent = t('dlg.need'); return; }
+      const pick = m === 'composite' || (m === 'side' && $('#addSideComp').checked), pk = AD.pick;
+      if (pick && (!pk || pk.path !== path || pk.keys.some(k => !pk.rects[k]))) { $('#addErr').textContent = t('dlg.needRects'); return; }
+      const size = pick ? [pk.img.naturalWidth, pk.img.naturalHeight] : null;
+      if (m === 'composite') {
+        r = await post('/api/pairs', { mode: m, path, foot: rectObj(pk.rects.foot), side: rectObj(pk.rects.side), size, quality: q, side_pose: sp });
+      } else if (m === 'separate') {
+        const side_path = await pathOf('#addSideFile', '#addSidePath');
+        if (!side_path) { $('#addErr').textContent = t('dlg.needSide'); return; }
+        r = await post('/api/pairs', { mode: m, path, side_path, quality: q, side_pose: sp });
+      } else {
+        r = await post(`/api/videos/${AD.side}/side`, { path, side: pick ? rectObj(pk.rects.side) : null, size, side_pose: sp });
+      }
+    }
+    if (!r.ok) { const d = (await r.json()).detail; $('#addErr').textContent = (typeof d === 'string' || (d && !Array.isArray(d)) ? L(d) : '') || t('dlg.fail'); return; }
     $('#addDlg').close(); loadList();
-  } catch (err) { $('#addErr').textContent = String(err); }
+  } catch (err) { $('#addErr').textContent = String(err.message || err); }
 };
+
+// ───────── 兩台鏡頭：配對狀態、側面畫面（跟著主影片播放）─────────
+const sideVideo = $('#sideVideo');
+S.showSide = true;
+const jobOf = id => (S.list || []).find(v => v.id === id);
+const HAS_PREVIEW = ['pose', 'analyze', 'done', 'colab'];
+function renderPair() {
+  const bar = $('#pairBar'), A = S.A, me = jobOf(S.id), pair = me && me.pair;
+  if (!A || !me) { bar.hidden = true; setupSideVideo(); return; }
+  let h = '';
+  if (pair && pair.role === 'side') {
+    const mj = jobOf(pair.main);
+    h = `<span>${t('pair.isSide', { m: esc(mj ? mj.name || mj.id : pair.main) })}</span>` +
+      (mj && mj.status === 'done' ? `<button id="pairGoMain">${t('pair.goMain')}</button>` : '');
+  } else if (pair && pair.side) {
+    const sj = jobOf(pair.side) || {}, P = A.view.pair, pct = x => x == null ? '-' : Math.round(x * 100);
+    h = `<b>${t('pair.title')}</b>`;
+    if (sj.status === 'colab') {
+      h += `<span class="warn">${t('pair.colabWait')}</span>
+        <a href="/api/videos/${pair.side}/colab/notebook" download><button type="button">${t('pair.nb')}</button></a>
+        <a href="/api/videos/${pair.side}/colab/data" download><button type="button">${t('pair.data')}</button></a>
+        <button id="pairUp">${t('pair.up')}</button><input type="file" id="pairUpFile" accept=".zip" hidden>
+        <span class="hint">${t('pair.colabHelp')}</span>`;
+    } else if (sj.status === 'error') {
+      h += `<span class="warn">${t('pair.sideErr', { e: esc(sj.error || '') })}</span>`;
+    } else if (sj.status && sj.status !== 'done') {
+      h += `<span class="warn">${t('pair.sideBusy', { s: statusText(sj) })}</span>`;
+    } else if (P && P.status) {
+      const why = P.reason ? (t('pair.r.' + P.reason) !== 'pair.r.' + P.reason ? t('pair.r.' + P.reason) : P.detail || P.reason) : '';
+      h += `<span class="${P.status === 'fused' ? 'ok' : 'warn'}" title="${esc(P.detail || '')}">${t('pair.st.' + P.status, { off: P.offset_s ?? 0, m: pct(P.light_match), r: esc(why) })}</span>`;
+      if (P.status === 'side_calib') h += `<button id="pairCalib">${t('pair.goCalib')}</button>`;
+    }
+    if (HAS_PREVIEW.includes(sj.status)) h += `<label><input type="checkbox" id="pairShow"${S.showSide ? ' checked' : ''}> ${t('pair.show')}</label>`;
+    h += `<button id="pairRemove">${t('pair.remove')}</button>`;
+  } else {
+    h = `<button id="pairAdd">${t('pair.add')}</button><span class="hint">${t('pair.addHint')}</span>`;
+  }
+  bar.innerHTML = h; bar.hidden = false;
+  const on = (sel, f) => { const el = $(sel); if (el) el.onclick = f; };
+  const go = async (id, then) => { $('#videoSel').value = id; await openVideo(id); if (then) then(); };
+  on('#pairAdd', () => openAdd(S.id));
+  on('#pairGoMain', () => go(pair.main));
+  on('#pairCalib', () => go(pair.side, () => $('#calibBtn').click()));
+  on('#pairRemove', async () => {
+    if (!confirm(t('pair.removeConfirm'))) return;
+    await fetch(`/api/videos/${S.id}/side`, { method: 'DELETE' }); await loadList(); openVideo(S.id);
+  });
+  on('#pairUp', () => $('#pairUpFile').click());
+  const up = $('#pairUpFile');
+  if (up) up.onchange = async () => {
+    const f = up.files[0]; if (!f) return;
+    const fd = new FormData(); fd.append('file', f);
+    $('#pairUp').disabled = true; $('#pairUp').textContent = t('pair.uploading');
+    const r = await fetch(`/api/videos/${pair.side}/colab/result`, { method: 'POST', body: fd });
+    if (!r.ok) alert(L((await r.json()).detail) || t('dlg.fail'));
+    await loadList(); openVideo(S.id);
+  };
+  const sh = $('#pairShow'); if (sh) sh.onchange = () => { S.showSide = sh.checked; setupSideVideo(); };
+  setupSideVideo();
+}
+function setupSideVideo() {
+  const me = jobOf(S.id), pair = me && me.pair, sj = pair && pair.side && jobOf(pair.side);
+  const ok = !!(S.A && sj && HAS_PREVIEW.includes(sj.status) && S.showSide);
+  if (!ok) {
+    sideVideo.hidden = true;
+    if (sideVideo.getAttribute('src')) { sideVideo.pause(); sideVideo.removeAttribute('src'); sideVideo.load(); }
+    return;
+  }
+  const src = `/data/${pair.side}/preview.mp4`;
+  if (sideVideo.getAttribute('src') !== src) sideVideo.src = src;
+  sideVideo.hidden = false;
+}
+function syncSide() {
+  if (sideVideo.hidden || sideVideo.readyState < 1) return;
+  const P = S.A && S.A.view.pair, target = video.currentTime - ((P && P.offset_s) || 0);
+  if (target < 0 || target > sideVideo.duration) { if (!sideVideo.paused) sideVideo.pause(); return; }
+  if (sideVideo.playbackRate !== video.playbackRate) sideVideo.playbackRate = video.playbackRate;
+  const drift = Math.abs(sideVideo.currentTime - target);
+  if (video.paused) { if (!sideVideo.paused) sideVideo.pause(); if (drift > 0.02 && !sideVideo.seeking) sideVideo.currentTime = target; }
+  else { if (sideVideo.paused) sideVideo.play().catch(() => {}); if (drift > 0.2 && !sideVideo.seeking) sideVideo.currentTime = target; }
+}
 
 // ───────── 伺服器存活回報（關掉所有分頁後伺服器會自動結束） ─────────
 const CID = Math.random().toString(36).slice(2);

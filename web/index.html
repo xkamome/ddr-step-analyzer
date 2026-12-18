@@ -37,6 +37,7 @@
         <button id="calibReset" data-i18n="calib.reset">重設為自動</button>
         <button id="calibCancel" data-i18n="calib.cancel">取消</button>
       </div>
+      <video id="sideVideo" muted playsinline preload="auto" hidden></video>
       <div id="empty" data-i18n="empty">選擇或新增一支影片</div>
     </div>
     <div id="controls">
@@ -60,8 +61,11 @@
       <label data-i18n-title="opt.lightsTip"><input type="checkbox" id="optLights"><span data-i18n="opt.lights">踏板會亮燈</span></label>
       <label data-i18n-title="opt.armTip"><input type="checkbox" id="optHideL"><span data-i18n="opt.hideL">左手不在畫面</span></label>
       <label data-i18n-title="opt.armTip"><input type="checkbox" id="optHideR"><span data-i18n="opt.hideR">右手不在畫面</span></label>
+      <label data-i18n-title="opt.swapTip"><input type="checkbox" id="optSwap"><span data-i18n="opt.swap">左右腳對調</span></label>
+      <label data-i18n-title="opt.bpmTip"><span data-i18n="opt.bpm">BPM</span> <input type="number" id="optBpm" min="40" max="400" step="0.1" style="width:5.5em"></label>
       <span id="optBusy" class="hint" hidden data-i18n="opt.busy">重新分析中…</span>
     </div>
+    <div id="pairBar" hidden></div>
     <div id="chartsHead">
       <span data-i18n="charts.title">時間軸</span>
       <label><input type="radio" name="win" value="8" checked><span data-i18n="win.8">前後 4 秒</span></label>
@@ -87,7 +91,6 @@
         <span><i style="background:var(--R)"></i><span data-i18n="lg.R">右腳</span></span>
         <span><i class="ring"></i><span data-i18n="lg.now">目前落地</span></span>
         <span><i style="background:var(--com)"></i><span data-i18n="lg.com">重心</span></span>
-        <span data-i18n="lg.heelUp">虛線腳跟＝腳跟離地</span>
       </div>
       <div id="evSel" hidden><span id="evSelLbl"></span> <button id="evClear" data-i18n="ev.clear">清除選取</button></div>
       <div id="nowInfo"></div>
@@ -96,11 +99,13 @@
       <div class="tabs">
         <button data-tab="advice" class="on" data-i18n="tab.advice">修正建議</button>
         <button data-tab="events" data-i18n="tab.events">重心事件</button>
+        <button data-tab="runs" data-i18n="tab.runs">同腳連踩</button>
         <button data-tab="steps" data-i18n="tab.steps">落點</button>
         <button data-tab="metrics" data-i18n="tab.metrics">指標</button>
       </div>
       <div id="tab-advice" class="tab"></div>
       <div id="tab-events" class="tab" hidden></div>
+      <div id="tab-runs" class="tab" hidden></div>
       <div id="tab-steps" class="tab" hidden></div>
       <div id="tab-metrics" class="tab" hidden></div>
     </div>
@@ -109,14 +114,39 @@
 
 <dialog id="addDlg">
   <form method="dialog" id="addForm">
-    <h2 data-i18n="dlg.title">新增影片</h2>
-    <label><span data-i18n="dlg.path">本機路徑</span><input id="addPath" placeholder="C:\Videos\play.mp4"></label>
+    <h2 id="addTitle" data-i18n="dlg.title">新增影片</h2>
+    <div id="addModeRow" class="modes">
+      <label><input type="radio" name="addMode" value="single" checked><span data-i18n="dlg.mode.single">一台鏡頭</span></label>
+      <label><input type="radio" name="addMode" value="composite"><span data-i18n="dlg.mode.composite">兩台鏡頭：直播合成畫面</span></label>
+      <label><input type="radio" name="addMode" value="separate"><span data-i18n="dlg.mode.separate">兩台鏡頭：兩支分開的影片</span></label>
+    </div>
+    <p id="addModeHint" class="hint"></p>
+    <label><span id="addPathLbl" data-i18n="dlg.path">本機路徑</span><input id="addPath" placeholder="C:\Videos\play.mp4"></label>
     <div class="or" data-i18n="dlg.or">或</div>
-    <label><span data-i18n="dlg.file">上傳檔案</span><input id="addFile" type="file" accept="video/*,.mov,.mp4"></label>
-    <label><span data-i18n="dlg.q">辨識品質</span>
+    <label><span id="addFileLbl" data-i18n="dlg.file">上傳檔案</span><input id="addFile" type="file" accept="video/*,.mov,.mp4"></label>
+    <div id="sidePart" hidden>
+      <label><span data-i18n="dlg.sidePath">側面鏡頭：本機路徑</span><input id="addSidePath" placeholder="C:\Videos\side.mp4"></label>
+      <div class="or" data-i18n="dlg.or">或</div>
+      <label><span data-i18n="dlg.sideFile">側面鏡頭：上傳檔案</span><input id="addSideFile" type="file" accept="video/*,.mov,.mp4"></label>
+    </div>
+    <label id="sideCompRow" class="inline" hidden><input type="checkbox" id="addSideComp"><span data-i18n="dlg.sideComp">這是直播合成畫面（框出側面那一格）</span></label>
+    <div id="pickPart" hidden>
+      <div class="row left"><button type="button" id="pickLoad" data-i18n="dlg.pickLoad">載入畫面</button>
+        <button type="button" id="pickFoot" data-i18n="dlg.pickFoot">重畫腳部格</button>
+        <button type="button" id="pickSide" data-i18n="dlg.pickSide">重畫側面格</button></div>
+      <p id="pickHint" class="hint"></p>
+      <canvas id="pickCanvas" hidden></canvas>
+    </div>
+    <label id="qRow"><span data-i18n="dlg.q">辨識品質</span>
       <select id="addQ">
         <option value="accurate" data-i18n="dlg.q.acc">準確（約 0.3 秒／幀）</option>
         <option value="fast" data-i18n="dlg.q.fast">快速（約 0.03 秒／幀，遮擋時較易左右腳混淆）</option>
+      </select>
+    </label>
+    <label id="sidePoseRow" hidden><span data-i18n="dlg.sidePose">側面鏡頭的骨架擷取</span>
+      <select id="addSidePose">
+        <option value="local" data-i18n="dlg.sidePose.local">在這台電腦跑</option>
+        <option value="colab" data-i18n="dlg.sidePose.colab">交給 Colab（免費 GPU，需要手動下載／上傳）</option>
       </select>
     </label>
     <p class="hint" data-i18n="dlg.hint">拍攝建議</p>

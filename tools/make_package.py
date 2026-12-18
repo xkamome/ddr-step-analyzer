@@ -5,13 +5,23 @@
 """
 from __future__ import annotations
 
+import subprocess
 import sys
 import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 INCLUDE = ['server.py', 'requirements.txt', 'setup.bat', 'start.bat', 'README.md', 'README.zh-TW.md', 'README.en.md', 'LICENSE',
-           'はじめにお読みください.txt', 'README_FIRST.txt', 'ddrpose', 'web', 'tools/setup.ps1']
+           'はじめにお読みください.txt', 'README_FIRST.txt', 'ddrpose', 'web', 'tools/setup.ps1', 'tools/colab_pose.ipynb']
+
+
+def _tracked() -> set[str] | None:
+    """git 追蹤中的檔案（只打包這些，免得帶到備份檔、暫存檔）；沒有 git 時回傳 None。"""
+    try:
+        out = subprocess.run(['git', 'ls-files', '-z'], cwd=ROOT, capture_output=True, check=True).stdout
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    return {f for f in out.decode('utf-8').split('\0') if f}
 
 
 def main():
@@ -20,6 +30,7 @@ def main():
     from ddrpose import __version__
     out = ROOT / 'dist' / f'ddr-step-analyzer_v{__version__}.zip'
     out.parent.mkdir(exist_ok=True)
+    tracked = _tracked()
     n = 0
     with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
         for item in INCLUDE:
@@ -27,6 +38,10 @@ def main():
             if not p.exists():
                 raise SystemExit(f'缺少檔案：{p}')
             files = [p] if p.is_file() else sorted(f for f in p.rglob('*') if f.is_file() and '__pycache__' not in f.parts)
+            if tracked is not None:
+                files = [f for f in files if f.relative_to(ROOT).as_posix() in tracked]
+            else:
+                files = [f for f in files if '.bak' not in f.name]
             for f in files:
                 z.write(f, Path('ddr-step-analyzer') / f.relative_to(ROOT))
                 n += 1

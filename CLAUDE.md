@@ -18,7 +18,7 @@
 | `ddrpose/analyze.py` | 主分析（三階段，見下）、重心分段模型、指標與**三語建議**（`_adv(..., (zh, ja, en))`；短標籤英文在 `EN`） |
 | `ddrpose/contact.py` | 沒燈時的落地判定：特徵、numpy 版 GBDT 推論、取峰值；模型 `ddrpose/models/contact_gbdt.npz`（由 `experiments/learn_contact.py`＋`export_gbdt.py` 產生） |
 | `ddrpose/events.py` | 重心大幅移動事件與三步配置統計 |
-| `experiments/` | 精準度實驗（實驗 venv `%LOCALAPPDATA%\ddr-pose\venv-exp`，`experiments/py.sh`）；報告 `experiments/REPORT.md`；影片清單 `videos.local.json` 不進 git |
+| `experiments/` | 精準度實驗（實驗 venv `%LOCALAPPDATA%\ddr-pose\venv-exp`，`experiments/py.sh`）；報告 `experiments/REPORT.md`；影片清單 `videos.local.json` 不進 git；腳部裁切擷取可搬到 Colab GPU：`experiments/foot/colab_pack.py pack` → `dist/colab_crop/`（notebook＋zip，使用者手動上傳到 Colab 暫存機，**影片不放 Google Drive**）→ 下載的結果用 `colab_pack.py unpack` 取回 |
 | `server.py` | FastAPI、工作佇列、校正 API、心跳自動關閉；錯誤訊息 `_msg(ja, zh, en)`（介面用 `L()` 依語言顯示）；`analysis.json` 開頭的 `langs` 少了語言就自動重新分析 |
 | `web/i18n.js` | **所有介面文字**（zh / ja / en）；後端短標籤的翻譯在 `VAL`；標點用 `paren`／`p.sep`／`p.colon`（中日全形、英文半形） |
 | `web/app.js` | 介面（疊圖、俯視圖、時間軸、校正編輯、事件） |

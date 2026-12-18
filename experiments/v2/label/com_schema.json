@@ -1,0 +1,14 @@
+{
+  "type": "object", "additionalProperties": false, "required": ["side_camera", "items"],
+  "properties": {
+    "side_camera": {"type": "string"},
+    "items": {"type": "array", "items": {
+      "type": "object", "additionalProperties": false,
+      "required": ["image", "a_x", "a_y", "b_x", "b_y", "feet_a", "feet_b", "confidence", "note"],
+      "properties": {
+        "image": {"type": "string"},
+        "a_x": {"type": "number"}, "a_y": {"type": "number"}, "b_x": {"type": "number"}, "b_y": {"type": "number"},
+        "feet_a": {"type": "string"}, "feet_b": {"type": "string"},
+        "confidence": {"type": "string", "enum": ["high", "medium", "low"]},
+        "note": {"type": "string"}}}}}
+}

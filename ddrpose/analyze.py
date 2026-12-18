@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import os
 import warnings
 from pathlib import Path
 
@@ -18,6 +19,9 @@ PANEL_CM = 28        # 街機單人踏板約 85 cm 見方 → 一格約 28 cm（
 SHANK_CM = 38        # 換算抬腳高度用的小腿長假設（估）
 FOOT_CM = 25         # 腳跟到腳尖長度假設（估），換算腳跟離地高度用
 HEEL_UP_CM = 2.5     # 腳跟離地超過此高度視為「踮腳（前腳掌著地）」
+HEEL_MIN_LEN = 0.8   # 俯視圖畫腳的方向時，腳跟抬高補償後腳跟到腳尖至少要有平常腳長的這個比例（見 _limit_heel）
+FOOT_LEN_OK = (0.35, 1.15)   # 這支影片腳長（腳跟點→腳尖點，格）中位數的合理範圍；超出代表投影本身失真，不拿來當基準
+SHOW_VEC_OK = (0.30, 1.20)   # 畫方向用的腳跟→腳尖長度（格）合理範圍；太短方向不可靠、太長是投影失真
 LIGHTS_MIN_PER_MIN = 20   # 亮燈起點每分鐘少於此數 → 視為沒有可用的亮燈，改用學習式落地判定
 
 LEG = {'L': dict(hip=11, knee=13, ankle=15, bt=20, st=22, heel=24),
@@ -80,6 +84,61 @@ def _warp(M, pts):
     """逐幀套用 3x3 矩陣：M (n,3,3)，pts (n,2)。"""
     ph = np.einsum('nij,nj->ni', M, np.c_[pts, np.ones(len(pts))])
     return ph[:, :2] / ph[:, 2:3]
+
+
+def _limit_heel(H0, Hd, T, Lf, k=HEEL_MIN_LEN):
+    """腳跟抬高補償的下限保護（踏板座標）。H0＝沒補償的腳跟投影，Hd＝照估計的離地高度往下拉後的位置，
+    T＝腳尖，Lf＝這支影片平常的腳長。只有「往下拉讓腳跟太靠近腳尖（短於 k×Lf）」時才介入：
+    改成從 H0 往 Hd 拉到剛好 k×Lf 就停（限制補償路徑進入腳尖周圍 k×Lf 的範圍；不保證方向一定對，
+    例如 H0 本身就太短或反向時只能回傳 H0）；其他情況照原本的補償（Hd）。
+    起因：正面拍時腳跟被腳擋住，模型把腳跟點放在腳踝下，傾角估出 20 cm 以上的離地高度，
+    腳跟被拉到腳尖前面，俯視圖上腳跟腳尖整個反過來（994 左腳 19–27% 的步）。
+    只用在顯示方向（_show_foot_vec），不改分析用的腳跟：分析用的腳跟會影響亮燈配對（Astra 審查，12/18）。"""
+    if Lf is None or not np.isfinite(Lf) or Lf <= 0 or not all(np.isfinite(v).all() for v in (H0, Hd, T)):
+        return Hd
+    L = k * Lf
+    v, u = H0 - T, Hd - H0
+    a = float(u @ u)
+    if a < 1e-12 or float(v @ u) >= 0:          # 沒拉，或往遠離腳尖的方向拉（例如從背後拍）：照原本
+        return Hd
+    s_near = min(-float(v @ u) / a, 1.0)        # 拉的路上最靠近腳尖的地方（拉過頭時在中途）
+    if np.linalg.norm(v + s_near * u) >= L:     # 一路都夠長：照原本
+        return Hd
+    if np.linalg.norm(v) <= L:                  # 不拉就已經這麼短：不拉
+        return H0
+    b, c = float(2 * v @ u), float(v @ v - L * L)   # 從 H0 出發，第一次碰到半徑 L 的圓就停
+    return H0 + float(np.clip((-b - np.sqrt(max(b * b - 4 * a * c, 0.0))) / (2 * a), 0, 1)) * u
+
+
+def _typical_foot_len(lengths):
+    """一支影片一隻腳的平常腳長（格）：中位數；樣本不到 10 個、或中位數不在 FOOT_LEN_OK 內（投影失真）→ None。
+    先用全部樣本算中位數再判斷，不先刪異常值（免得從失真的影片挑出碰巧正常的少數樣本）。"""
+    a = np.asarray(lengths, dtype=float)
+    a = a[np.isfinite(a) & (a > 0)]
+    if len(a) < 10:
+        return None
+    med = float(np.median(a))
+    return med if FOOT_LEN_OK[0] <= med <= FOOT_LEN_OK[1] else None
+
+
+def _show_foot_vec(st, Lf):
+    """俯視圖畫腳用的方向向量（腳跟→腳尖，格）；方向不可靠 → None。
+    分析用的 heel_pad 照舊（含腳跟抬高補償，亮燈配對、踩的部位都用它），這裡只修畫出來的方向：
+    補償會把腳跟拉過腳尖時，停在 _limit_heel 的位置；估出的離地高度超過腳長（物理上不可能）就不補償。"""
+    hd, t, h0 = st.get('heel_pad'), st.get('toe_pad'), st.get('_heel_flat_pad')
+    if hd is None or t is None or hd[0] is None or t[0] is None:
+        return None
+    hd, t = np.asarray(hd, float), np.asarray(t, float)
+    h = hd
+    if h0 is not None and h0[0] is not None:
+        h0 = np.asarray(h0, float)
+        lift = st.get('heel_lift')
+        h = h0 if (lift is not None and np.isfinite(lift) and lift > FOOT_CM) else _limit_heel(h0, hd, t, Lf)
+    v = t - h
+    n_ = float(np.linalg.norm(v))
+    if not np.isfinite(n_) or not SHOW_VEC_OK[0] <= n_ <= SHOW_VEC_OK[1]:
+        return None
+    return [_r(v[0]), _r(v[1])]
 
 
 def _cross_pt(p1, p2, p3, p4):
@@ -356,7 +415,66 @@ def _kmeans1d(x, k=3, it=30):
 
 # ───────────────────────── 重心 ─────────────────────────
 
-def compute_com(X, rel, S, W, H, hidden=()):
+COM_SRC = {0: 'pelvis', 1: 'interpolated', 2: 'single_shoulder', 3: 'trunk'}
+COM_SRC_CONF = np.array([0.35, 0.6, 0.8, 1.0])
+TRUNK_GAP_S = 3.0      # 肩膀都看不到的缺口：這麼短就內插（模擬缺口實驗：2 秒內內插都比固定姿勢準），更長改用平常的軀幹姿勢
+TRUNK_RAMP_S = 0.25    # 長缺口兩端從內插漸變到骨盆推估，避免重心跳一下
+
+
+def _trunk_track(X, sh_ok, hip, hipL, hipR, fps, mode_min=0.3):
+    """逐幀軀幹向量（骨盆→肩膀中點）與來源代碼（COM_SRC）。
+    兩肩可靠 → 實測；只有一肩 → 該側「肩→髖」扣掉它和兩肩版的系統差（兩肩同時可靠的幀算，
+    不夠就用整段中位數差），避免左右肩輪流出現時重心來回跳；
+    （留一半驗證：單肩誤差從約 0.09 條腿長降到 0.01–0.02。）
+    短缺口內插；長缺口改用這個人平常的軀幹向量（中位數，含前傾）；整段幾乎看不到肩膀時回傳 None。"""
+    n = len(X)
+    both = sh_ok['L'] & sh_ok['R']
+    tvB = (X[:, 5] + X[:, 6]) / 2 - hip
+    tvS = {'L': X[:, 5] - hipL, 'R': X[:, 6] - hipR}
+    bias = {'L': np.zeros(2), 'R': np.zeros(2)}
+    if both.sum() >= 30:
+        for s_ in 'LR':
+            bias[s_] = np.nanmedian(tvS[s_][both] - tvB[both], 0)
+    else:
+        meds = {s_: np.nanmedian(tvS[s_][sh_ok[s_]], 0) for s_ in 'LR' if sh_ok[s_].sum() >= 30}
+        if meds:
+            ref = np.mean(list(meds.values()), 0)
+            for s_ in meds:
+                bias[s_] = meds[s_] - ref
+    tv = np.full((n, 2), np.nan)
+    src = np.zeros(n, int)
+    tv[both] = tvB[both]; src[both] = 3
+    for s_ in 'LR':
+        m = sh_ok[s_] & ~both
+        tv[m] = tvS[s_][m] - bias[s_]; src[m] = 2
+    tv[~np.isfinite(tv).all(1)] = np.nan
+    src[~np.isfinite(tv).all(1)] = 0
+    obs = src > 0
+    if obs.mean() <= mode_min:
+        return None, np.zeros(n, int)
+    typ = np.nanmedian(tv[obs], 0)
+    gap, ramp = max(1, int(TRUNK_GAP_S * fps)), max(1, int(TRUNK_RAMP_S * fps))
+    out = tv.copy()
+    for a_, b_ in _runs(~obs):
+        prev = tv[a_ - 1] if a_ > 0 else None
+        nxt = tv[b_ + 1] if b_ + 1 < n else None
+        k = np.arange(a_, b_ + 1)
+        if prev is not None and nxt is not None:
+            f = ((k - a_ + 1) / (b_ - a_ + 2))[:, None]
+            base = prev + f * (nxt - prev)
+        else:
+            base = np.tile(prev if prev is not None else nxt, (len(k), 1))
+        if prev is not None and nxt is not None and b_ - a_ + 1 <= gap:
+            out[k] = base; src[k] = 1
+            continue
+        d_edge = np.minimum(k - a_ + 1 if prev is not None else 10 ** 6, b_ + 1 - k if nxt is not None else 10 ** 6)
+        w = np.clip(d_edge / ramp, 0, 1)[:, None]
+        out[k] = (1 - w) * base + w * typ
+        src[k] = np.where(w[:, 0] >= 0.5, 0, 1)
+    return out, src
+
+
+def compute_com(X, rel, S, W, H, hidden=(), fps=30.0, vp=None):
     """Winter 人體分段質量模型（總和 1.0）：
       軀幹 0.497（骨盆→肩膀中點 50%）、頭頸 0.081（沿軀幹方向、肩膀上方 30% 軀幹長）、
       上臂 0.028／前臂 0.016／手 0.006（每側）、大腿 0.100／小腿 0.0465／腳 0.0145（每側）。
@@ -364,26 +482,27 @@ def compute_com(X, rel, S, W, H, hidden=()):
     兩隻都看不到就當作自然下垂。只有手腕看得到（手肘被畫面切掉）時，手腕用實際點、手肘取肩膀與手腕中點。
     hidden：使用者指定不在畫面裡的手臂（'L'/'R'），完全不用它的點。
     某側肩膀不可靠時，軀幹方向改用另一側「肩→髖」。
-    回傳 (com, mode, 手臂是否為推估 {L,R: (N,) bool})。"""
+    回傳 (com, mode, 手臂是否為推估 {L,R: (N,) bool}, 逐幀軀幹來源 COM_SRC 代碼, 逐幀可信度 0–1)。"""
     n = len(X)
     ok = lambda j: rel[:, j] & (S[:, j] >= 0.5)
     edge = lambda j: ((X[:, j, 0] < 0.02 * W) | (X[:, j, 0] > 0.98 * W) | (X[:, j, 1] < 0.015 * H) | (X[:, j, 1] > 0.985 * H))
     hipL, hipR = X[:, 11], X[:, 12]
     hip = (hipL + hipR) / 2
     sh_ok = {'L': ok(5) & ~edge(5), 'R': ok(6) & ~edge(6)}
-    # 軀幹向量（骨盆→肩膀中點）
-    tv = np.full((n, 2), np.nan)
-    both = sh_ok['L'] & sh_ok['R']
-    tv[both] = ((X[:, 5] + X[:, 6]) / 2 - hip)[both]
-    only = {'L': sh_ok['L'] & ~sh_ok['R'], 'R': sh_ok['R'] & ~sh_ok['L']}
-    tv[only['L']] = (X[:, 5] - hipL)[only['L']]
-    tv[only['R']] = (X[:, 6] - hipR)[only['R']]
-    mode = 'trunk' if np.isfinite(tv[:, 0]).mean() > 0.3 else 'pelvis'
-    if mode == 'trunk':
-        tv = np.c_[_interp_nan(tv[:, 0].copy()), _interp_nan(tv[:, 1].copy())]
+    # 身體往上的方向（畫面座標，逐幀）：沿身體垂直方向，不用畫面正上方（手機微傾就會偏）
+    if vp is None:
+        up = np.tile([0.0, -1.0], (n, 1))
+    elif abs(vp[2]) < 1e-6:
+        up = np.tile(-_vert_dir(hip[0], vp), (n, 1))
     else:
+        up = np.array([-_vert_dir(p_, vp) if np.isfinite(p_).all() else [0.0, -1.0] for p_ in hip])
+    # 軀幹向量（骨盆→肩膀中點），逐幀記錄來源
+    both = sh_ok['L'] & sh_ok['R']
+    tv, src = _trunk_track(X, sh_ok, hip, hipL, hipR, fps)
+    mode = 'trunk' if tv is not None else 'pelvis'
+    if tv is None:
         thigh = float(np.nanmedian(np.linalg.norm(X[:, 11] - X[:, 13], axis=1)))
-        tv = np.tile([0.0, -1.1 * (thigh if np.isfinite(thigh) else 100.0)], (n, 1))
+        tv = up * 1.1 * (thigh if np.isfinite(thigh) else 100.0)
     shm = hip + tv
     # 左肩→右肩向量（兩肩都可靠時量，其餘內插）
     sw = np.full((n, 2), np.nan)
@@ -430,7 +549,10 @@ def compute_com(X, rel, S, W, H, hidden=()):
         hp, kn, an = X[:, j['hip']], X[:, j['knee']], X[:, j['ankle']]
         foot = (X[:, j['heel']] + X[:, j['bt']] + X[:, j['st']]) / 3
         com = com + 0.100 * (hp + 0.433 * (kn - hp)) + 0.0465 * (kn + 0.433 * (an - kn)) + 0.0145 * foot
-    return com, mode, est
+    # 可信度：軀幹來源 × 骨盆（髖）可信度（腳部特寫看不到髖時，整個重心都是推估）
+    hip_s = np.minimum(S[:, 11], S[:, 12])
+    conf = COM_SRC_CONF[src] * np.clip(hip_s / 0.5, 0.2, 1.0)
+    return com, mode, est, src, conf
 
 
 def ground_at_feet_depth(p, gL, gR, vp):
@@ -616,6 +738,21 @@ def heel_lift_series(X, S, shank, planted):
     return out
 
 
+# 腳別 Viterbi 的權重（實驗時可用環境變數 DDR_ASSIGN='{"trans": 0.5}' 覆寫）
+ASSIGN = dict(on=True, trans=0.3, contact=0.5, geo_far=4.0, geo_lin=0.3, frames=[0, 1, 2], keep=0.0)
+if os.environ.get('DDR_ASSIGN'):
+    ASSIGN.update(json.loads(os.environ['DDR_ASSIGN']))
+
+
+def _orientation_suspect(colors):
+    """九宮格可能轉了 90 度：目前看過的機台（三個場地）都是 ←→ 藍、↑↓ 紅；若標成 ↑↓ 的兩格都亮藍、
+    ←→ 都亮紅，幾乎一定是 ↑↓ 與 ←→ 標反了（12/10 Sulk 的手動校正就是這樣）。只提醒，不自動改。"""
+    c = colors or {}
+    ud = {c.get(k) for k in 'UD'} - {None}
+    lr = {c.get(k) for k in 'LR'} - {None}
+    return ud == {'b'} and lr == {'r'}       # 判斷不出燈色的板不算反證
+
+
 def step_confidence(st, S, frame, foot):
     """踩法判斷的可信度：亮燈確認、腳部點信心、腳的朝向可量、腳跟指標一致、壓進板內的深度。"""
     j = LEG[foot]
@@ -627,6 +764,8 @@ def step_confidence(st, S, frame, foot):
     pts += 1 if st.get('_agree') else 0
     pts += 1 if (st.get('depth') or 0) >= 0.08 else 0
     pts -= 1 if st.get('from_light') else 0
+    if st.get('pose_far') or st.get('part') == '未碰到':
+        return 'low'                      # 板位有亮燈確認，但骨架上的腳不在那塊板：部位判斷不可信
     return 'high' if pts >= 4 else ('medium' if pts >= 2 else 'low')
 
 
@@ -646,6 +785,8 @@ def analyze(vid_dir: str | Path, calib: dict | None = None, _swap_all: bool = Fa
     # 不用亮燈找板位、也不以亮燈修正板位；hidden_arms → 不在畫面裡的手（骨架點是模型猜的）
     use_lights = (calib or {}).get('lights', True) is not False
     hidden_arms = {s for s in (calib or {}).get('hidden_arms', []) if s in LEG}
+    # swap_feet → 自動判斷的左右腳反過來用（正面拍時模型常把左右腳認反，自動檢查又分不出來的時候）
+    flip_feet = bool((calib or {}).get('swap_feet'))
     K_raw, S_raw, valid_raw = K.copy(), S.copy(), valid.copy()   # 學習式落地判定用（和訓練時同樣的輸入）
 
     if _swap_all:
@@ -657,6 +798,12 @@ def analyze(vid_dir: str | Path, calib: dict | None = None, _swap_all: bool = Fa
     S = np.where(play[:, None], S, 0.0)
     K, S, swapped = fix_left_right(K, S, valid)
     X, rel = prep_keypoints(K, S, valid)
+    # 顯示用骨架另外做（2026-12 v2 第四階段）：去跳點後重新補值。量測軌不去跳點——去了會讓兩台鏡頭的
+    # 腳別一致率 95.5% → 93.5%（跳點常是快速擺腳的真實位置）。環境變數 DDR_SKEL=0 可關（實驗比較用）。
+    skel_on = os.environ.get('DDR_SKEL', '1') != '0'
+    if skel_on:
+        from .kinematic_filter import despike
+        X_disp0, rel_disp = prep_keypoints(K, despike(K, S, valid, fps)[0], valid)
 
     shank = {s: np.linalg.norm(X[:, j['knee']] - X[:, j['ankle']], axis=1) for s, j in LEG.items()}
     thigh = {s: np.linalg.norm(X[:, j['hip']] - X[:, j['knee']], axis=1) for s, j in LEG.items()}
@@ -783,6 +930,7 @@ def analyze(vid_dir: str | Path, calib: dict | None = None, _swap_all: bool = Fa
         c.update(heel_lift=h, yaw_ok=yaw_ok, agree=agree, pitch=pm, ank=am,
                  heel_up=bool(np.isfinite(h) and h > HEEL_UP_CM))
         c['heel'], c['toe'], c['ref'] = contact_ref(c, sole_h)
+        c['heel_flat'] = contact_ref({**c, 'heel_up': False}, sole_h)[0] if c['heel_up'] else c['heel']
 
     # 投影函式：影像地面點 → 踏板座標
     to_pad = None
@@ -800,7 +948,7 @@ def analyze(vid_dir: str | Path, calib: dict | None = None, _swap_all: bool = Fa
         # 全域左右檢查：左腳落點平均應在踏板左側
         xs = {s: np.median(_apply_h(H, np.array([c['ref'] for c in contacts if c['foot'] == s])), 0)[0]
               for s in LEG if any(c['foot'] == s for c in contacts)}
-        if len(xs) == 2 and xs['L'] > xs['R'] and not _swap_all:
+        if len(xs) == 2 and (xs['L'] > xs['R']) != flip_feet and not _swap_all:
             return analyze(vid_dir, calib, _swap_all=True)
     elif view['mode'] == 'side':
         cam_near = 'R' if f[0] > 0 else 'L'   # 玩家面向畫面右側 → 鏡頭在玩家右邊
@@ -820,7 +968,7 @@ def analyze(vid_dir: str | Path, calib: dict | None = None, _swap_all: bool = Fa
                 for s in LEG if any(c['foot'] == s and abs(y) < 0.5 for c, y in zip(contacts, yc))}
         if len(zmid) == 2:
             near_by_size = 'L' if zmid['L'] < zmid['R'] else 'R'
-            if near_by_size != cam_near and not _swap_all:
+            if (near_by_size != cam_near) != flip_feet and not _swap_all:
                 return analyze(vid_dir, calib, _swap_all=True)
             zL, zR = zmid['L'], zmid['R']
         else:
@@ -844,6 +992,13 @@ def analyze(vid_dir: str | Path, calib: dict | None = None, _swap_all: bool = Fa
                    'L': (c0 + bM * f).tolist(), 'R': (c0 + bM * f).tolist()}
             pts = {k: np.asarray(v) for k, v in pts.items()}
 
+    # 平常的腳長（腳跟點→腳尖點，踏板座標）：沒估成離地的落地，各腳取中位數；給顯示方向（_show_foot_vec）用
+    foot_len = {}
+    if view['mode'] == 'homography':
+        for s_ in LEG:
+            foot_len[s_] = _typical_foot_len([np.linalg.norm(np.subtract(*to_pad([c['heel'], c['toe']])))
+                                              for c in contacts if c['foot'] == s_ and not c['heel_up']])
+
     # ── 每次落地 → 踏板位置 ──
     steps = []
     for c in contacts:
@@ -862,6 +1017,8 @@ def analyze(vid_dir: str | Path, calib: dict | None = None, _swap_all: bool = Fa
             st['heel_pad'] = [_r(q[1][0]), _r(q[1][1])]
             st['toe_pad'] = [_r(q[2][0]), _r(q[2][1])]
             if view['mode'] == 'homography':
+                hf = to_pad([c['heel_flat']])[0] + foot_off
+                st['_heel_flat_pad'] = [_r(hf[0]), _r(hf[1])]
                 st.update(classify_foot(q[1], q[2], *foot_ext, heel_up=hup))
             else:
                 x, y = p
@@ -879,24 +1036,113 @@ def analyze(vid_dir: str | Path, calib: dict | None = None, _swap_all: bool = Fa
     # 1) 每步找出剛亮起的箭頭板（lit）；2) 用這些「標準答案」校正腳的有效長度
     #    （骨架的腳跟點通常比鞋跟內縮，用腳跟踩 ↓ 會判不到），自動校正時也微調九宮格；
     # 3) 以亮燈為準修正每步的板位，並補回「有亮燈、骨架卻沒偵測到落地」的步。
-    lights, fit_info, n_light_only = None, None, 0
+    lights, fit_info, n_light_only, n_reassigned = None, None, 0, 0
+    glow_info = {}
+
+    def foot_geom(fi, k, sym, side_):
+        """幀 fi 時腳 side_ 離箭頭板 k 的距離（腳上取樣點到板中心的 Chebyshev 距離，≤0.5＝在板上）
+        → (距離, 腳跟／腳尖／腳跟（不補抬腳）踏板座標)；算不出來回傳 None。"""
+        h_ = heel_info(side_, fi, fi + 3, sym)[0]
+        hl = drop(heel_ground(side_, fi, h_), side_, fi, sole_h)
+        tp = drop(toe[side_][fi], side_, fi, sole_h)
+        if np.isnan(hl).any() or np.isnan(tp).any():
+            return None
+        hl0 = drop(heel[side_][fi], side_, fi, sole_h)
+        q = to_pad(_warp(Mot[[fi, fi, fi]], np.array([hl, tp, hl0]))) + foot_off
+        foot = _foot_samples(q[0], q[1], *foot_ext)
+        cx, cy = ARROWS[k]
+        return float(np.min(np.maximum(np.abs(foot[:, 0] - cx), np.abs(foot[:, 1] - cy)))), q
 
     def nearest_foot(fi, k, sym):
         """幀 fi 時離箭頭板 k 最近的腳 → (距離, 腳, 腳跟／腳尖踏板座標)；都算不出來回傳 None。"""
         best = None
         for side_ in LEG:
-            h_ = heel_info(side_, fi, fi + 3, sym)[0]
-            hl = drop(heel_ground(side_, fi, h_), side_, fi, sole_h)
-            tp = drop(toe[side_][fi], side_, fi, sole_h)
-            if np.isnan(hl).any() or np.isnan(tp).any():
-                continue
-            q = to_pad(_warp(Mot[[fi, fi]], np.array([hl, tp]))) + foot_off
-            foot = _foot_samples(q[0], q[1], *foot_ext)
-            cx, cy = ARROWS[k]
-            d = float(np.min(np.maximum(np.abs(foot[:, 0] - cx), np.abs(foot[:, 1] - cy))))
-            if best is None or d < best[0]:
-                best = (d, side_, q)
+            r_ = foot_geom(fi, k, sym, side_)
+            if r_ is not None and (best is None or r_[0] < best[0]):
+                best = (r_[0], side_, r_[1])
         return best
+
+    def assign_feet():
+        """整首歌一起決定每個亮燈步是哪隻腳（取代逐步「當下最近的腳」）。Viterbi，每步兩個狀態（L/R）：
+        - 幾何：落地後 0–2 幀，這隻腳離亮燈板多遠（在板上＝0）；骨架自己偵測到這隻腳落地＝加分
+        - 前後步：同時亮的兩板（≤ 2 幀）幾乎一定是兩隻腳；快速連踩不同板（< 0.3 秒）通常換腳；
+          同一板連踩（jack）不罰。
+        回傳換了腳的步數。"""
+        ev = sorted([st for st in steps if st.get('lit')], key=lambda st: st['frame'])
+        if len(ev) < 2 or not ASSIGN['on']:
+            return 0
+        sym2k = {v: k for k, v in ARROW_SYM.items()}
+        geo = np.zeros((len(ev), 2))
+        for i, st in enumerate(ev):
+            k = sym2k[st['lit']]
+            for j, side_ in enumerate(LEG):
+                ds = [r_[0] for r_ in (foot_geom(min(st['frame'] + o, n - 1), k, st['lit'], side_)
+                                       for o in ASSIGN['frames']) if r_ is not None]
+                geo[i, j] = (ASSIGN['geo_far'] * max(np.median(ds) - 0.5, 0) + ASSIGN['geo_lin'] * np.median(ds)) \
+                    if ds else 2.0
+                if not st.get('from_light') and st['foot'] == side_:
+                    geo[i, j] -= ASSIGN['contact']
+                if st['foot'] == side_:
+                    geo[i, j] -= ASSIGN['keep']      # 偏向原本的判斷
+        sides = list(LEG)
+        sim = max(2, int(round(0.034 * fps)))
+
+        def trans(a, b, same):
+            dt = (b['frame'] - a['frame']) / fps
+            if same:
+                if b['frame'] - a['frame'] <= sim:
+                    return 3.0                       # 一隻腳同時踩兩板（bracket）少見
+                if a['lit'] == b['lit']:
+                    return 0.0                       # jack
+                return 2.0 if dt < 0.15 else 1.0 if dt < 0.3 else 0.3 if dt < 0.6 else 0.0
+            if a['lit'] == b['lit'] and b['frame'] - a['frame'] > sim and dt < 0.2:
+                return 0.5                           # 同板快速換腳（footswitch）
+            return 0.0
+        m = len(ev)
+        cost = np.zeros((m, 2)); back = np.zeros((m, 2), int)
+        cost[0] = geo[0]
+        for i in range(1, m):
+            for b in (0, 1):
+                c = [cost[i - 1, a] + ASSIGN['trans'] * trans(ev[i - 1], ev[i], a == b) for a in (0, 1)]
+                back[i, b] = int(np.argmin(c)); cost[i, b] = min(c) + geo[i, b]
+        path = np.zeros(m, int); path[-1] = int(np.argmin(cost[-1]))
+        for i in range(m - 1, 0, -1):
+            path[i - 1] = back[i, path[i]]
+        changed = 0
+        for i, st in enumerate(ev):
+            side_ = sides[path[i]]
+            if side_ == st['foot']:
+                continue
+            k = sym2k[st['lit']]
+            r_ = foot_geom(st['frame'], k, st['lit'], side_)
+            if r_ is None:
+                continue
+            fi = st['frame']; off = fi
+            while off + 1 < n and lights[k][off + 1] > 0.2:
+                off += 1
+            new = onset_step(fi, k, st['lit'], side_, r_[1], off, lit=st['lit'],
+                             from_light=bool(st.get('from_light')), reassigned=True)
+            if r_[0] > 1.0:
+                new['pose_far'] = True
+            st.clear(); st.update(new)
+            changed += 1
+        return changed
+
+    def apply_target(st, target):
+        """以亮燈的板為準重新算腳在板上的位置與部位。腳跟被估成離地、但亮燈的板只有腳跟碰得到
+        → 以亮燈為準：腳跟其實踩著。這時腳跟要用「沒做抬腳補償」的投影重算（否則腳跟位置、
+        部位、抬腳高度三者互相矛盾；12/10 Sulk 有 24 筆）。"""
+        r = classify_foot(st['heel_pad'], st['toe_pad'], *foot_ext, target=target, heel_up=st.get('heel_up', False))
+        if r.pop('heel_conflict', False):
+            if st.get('_heel_flat_pad') is not None:
+                st['heel_pad'] = st['_heel_flat_pad']
+            r = classify_foot(st['heel_pad'], st['toe_pad'], *foot_ext, target=target, heel_up=False)
+            r.pop('heel_conflict', None)
+            st['heel_lift_raw'] = st.get('heel_lift')
+            st['heel_lift'] = 0.0
+            st['heel_up'] = False
+            st['_agree'] = False
+        st.update(r)
 
     def onset_step(fi, k, sym, side_, q, off, **flags):
         h_, yaw_ok, agree, pm_, am_ = heel_info(side_, fi, fi + 3, sym)
@@ -905,8 +1151,9 @@ def analyze(vid_dir: str | Path, calib: dict | None = None, _swap_all: bool = Fa
                   img=[_r(v, 1) for v in (g[side_][fi] if np.isfinite(g[side_][fi]).all() else heel[side_][fi])],
                   heel_pad=[_r(q[0][0]), _r(q[0][1])], toe_pad=[_r(q[1][0]), _r(q[1][1])],
                   **flags, pose_panel=None,
-                  heel_lift=_r(h_, 1), heel_up=hup, _yaw_ok=yaw_ok, _agree=agree, _pitch=pm_, _ank=am_)
-        st.update(classify_foot(q[0], q[1], *foot_ext, target=sym, heel_up=hup))
+                  heel_lift=_r(h_, 1), heel_up=hup, _yaw_ok=yaw_ok, _agree=agree, _pitch=pm_, _ank=am_,
+                  _heel_flat_pad=[_r(q[2][0]), _r(q[2][1])])
+        apply_target(st, sym)
         return st
 
     def trim_overlap():
@@ -922,7 +1169,7 @@ def analyze(vid_dir: str | Path, calib: dict | None = None, _swap_all: bool = Fa
     if use_lights and view['mode'] == 'homography' and (vid_dir / 'preview.mp4').exists():
         from .glow import glow_map, lit_at_step, light_onsets, panel_lights
         Fg, gs, Fr_glow = glow_map(vid_dir, Mot, meta['width'], play)
-        lights = panel_lights(Fr_glow, gs, np.linalg.inv(_h_from_points(pts)))
+        lights = panel_lights(Fr_glow, gs, np.linalg.inv(_h_from_points(pts)), glow_info)
         for st in steps:
             fp = [st['heel_pad'], st['toe_pad']] if st.get('heel_pad') and st['heel_pad'][0] is not None else None
             st['lit'] = lit_at_step(lights, st['frame'], fp)
@@ -951,22 +1198,29 @@ def analyze(vid_dir: str | Path, calib: dict | None = None, _swap_all: bool = Fa
         for st in steps:
             st['pose_panel'] = st.get('panel')
             if st['lit'] and st.get('heel_pad') and st['heel_pad'][0] is not None:
-                st.update(classify_foot(st['heel_pad'], st['toe_pad'], *foot_ext, target=st['lit'],
-                                        heel_up=st.get('heel_up', False)))
+                apply_target(st, st['lit'])
         # 有亮燈但骨架沒抓到落地 → 補一步（歸給離那塊板最近的腳）
         for fi, k in light_onsets(lights):
             sym = ARROW_SYM[k]
             if any(st.get('lit') == sym and abs(st['frame'] - fi) <= 6 for st in steps):
                 continue
             best = nearest_foot(fi, k, sym)
-            if best is None or best[0] > 1.0:
+            if best is None:
                 continue
-            _, side_, q = best
+            # 兩腳都離那塊板 >1 格：以前直接丟掉，但亮燈（已分色、排除反光）比骨架可信，
+            # 步數以亮燈為準 → 保留，標 pose_far（腳別、部位都不可信）
+            d_, side_, q = best
             off = fi
             while off + 1 < n and lights[k][off + 1] > 0.2:
                 off += 1
-            steps.append(onset_step(fi, k, sym, side_, q, off, lit=sym, from_light=True))
+            flags = dict(lit=sym, from_light=True)
+            if d_ > 1.0:
+                if glow_info.get('colors', {}).get(k) is None:
+                    continue              # 這塊板沒分出燈色：可能是別板的光照到腿，照舊丟掉
+                flags['pose_far'] = True
+            steps.append(onset_step(fi, k, sym, side_, q, off, **flags))
             n_light_only += 1
+        n_reassigned = assign_feet()
         if stage == 0 and len(lit_idx) >= 20:  # (亮燈補步之後才算，樣本較多)
             # 每隻腳、每塊（亮燈）板各自的「踩平」基準：該組落地傾角的 20 百分位
             groups = {}
@@ -1024,26 +1278,14 @@ def analyze(vid_dir: str | Path, calib: dict | None = None, _swap_all: bool = Fa
         if st.pop('heel_conflict', False):
             st['heel_up'] = False; st['_agree'] = False
         st['conf'] = step_confidence(st, S, min(st['frame'], n - 1), st['foot'])
-        for k in ('_yaw_ok', '_agree', '_pitch', '_ank'):
+        if view['mode'] == 'homography':
+            st['show_vec'] = _show_foot_vec(st, foot_len.get(st['foot']))
+        for k in ('_yaw_ok', '_agree', '_pitch', '_ank', '_heel_flat_pad'):
             st.pop(k, None)
 
-    # ── 擺動期：抬腳高度 ──
-    swings = []
-    for s in LEG:
-        R = runs[s]
-        for (a0, b0), (a1, b1) in zip(R[:-1], R[1:]):
-            if t[a1] - t[b0] > 1.5 or a1 - b0 < 2:
-                continue
-            seg = np.arange(b0, a1 + 1)
-            low = np.nanmax(np.c_[heel[s][seg, 1], toe[s][seg, 1]], 1)   # 腳最低點（y 最大）
-            base = np.interp(seg, [b0, a1], [low[0], low[-1]])
-            lift = np.nanmax(base - low) / S_loc[s][seg].mean()
-            if np.isfinite(lift):
-                swings.append(dict(foot=s, t0=_r(t[b0]), t1=_r(t[a1]), lift=_r(lift),
-                                   lift_cm=_r(lift * SHANK_CM, 1)))
-
     # ── 重心 ──
-    com, com_mode, arm_est = compute_com(X, rel, S, meta['width'], meta['height'], hidden_arms)
+    com, com_mode, arm_est, com_src, com_conf = compute_com(X, rel, S, meta['width'], meta['height'], hidden_arms,
+                                                            fps=fps, vp=vp_com)
     hip = (X[:, 11] + X[:, 12]) / 2
     # 重心的地面深度基準用「扣掉鞋底高度」後的腳，才會和俯視圖上的腳一致
     gL = np.array([drop(g['L'][i_], 'L', i_, sole_h) for i_ in range(n)]).reshape(-1, 2)
@@ -1071,6 +1313,17 @@ def analyze(vid_dir: str | Path, calib: dict | None = None, _swap_all: bool = Fa
     for s in LEG:
         foot_pad[s][~(np.abs(foot_pad[s]) <= 3.0).all(1)] = np.nan
 
+    # ── 每一步的動作（離地、抬腳、路徑、站穩）；swings 改由每一步產生（舊版只涵蓋骨架自己偵測的步）──
+    from .step_motion import measure as _step_motion
+    swings = _step_motion(steps, fps, t, speed, heel, toe, foot_pad, S_loc, SHANK_CM)
+
+    # 顯示用骨架：速度自適應平滑＋著地軟鎖定（不影響上面的量測）
+    X_disp, rel_out = X, rel
+    if skel_on:
+        from .kinematic_filter import adaptive_smooth, contact_lock
+        X_disp = contact_lock(adaptive_smooth(X_disp0, fps), steps, fps)
+        rel_out = rel_disp
+
     # ── 膝蓋角度（2D） ──
     knee = {}
     for s, j in LEG.items():
@@ -1096,6 +1349,9 @@ def analyze(vid_dir: str | Path, calib: dict | None = None, _swap_all: bool = Fa
         hold_mask[s] = still & m
 
     # 重心沿可觀測軸的位置（格），以及相對兩腳中點的位置
+    from .events import active_mask, com_events
+    com_act = active_mask(t, steps) & play
+    pad_out = _pts(com_pad)
     com_obs = np.full(n, np.nan); com_rel = np.full(n, np.nan)
     axis_info = None
     if com_axis is not None:
@@ -1104,6 +1360,39 @@ def analyze(vid_dir: str | Path, calib: dict | None = None, _swap_all: bool = Fa
         else:
             com_axis = com_axis if com_axis[1] > 0 else -com_axis
         axis_info = _axis_names(com_axis)
+        # 選用：同一場的第二台鏡頭（pair.json → 第二台的 analysis.json，踏板燈對齊時間；或實驗用的 com_side.json）。
+        # 只修正重心，腳部軸仍看不到軀幹，保留原本的低可信度及主鏡頭來源。
+        from .pair import load_side
+        side_data, pair_info = load_side(vid_dir, t, fps, {ARROW_SYM[k]: v for k, v in lights.items()} if lights else None)
+        if pair_info is not None:
+            view['pair'] = pair_info
+            if side_data is not None and not (view['mode'] == 'homography' and com_mode == 'pelvis'):
+                pair_info.update(status='not_needed')          # 主影片自己就看得到上半身
+        if side_data is not None and view['mode'] == 'homography' and com_mode == 'pelvis':
+            from .paired_com import fuse
+            try:
+                use, fused, info = fuse(side_data, t, fps, com_act, X, Mot, pts, com_axis, com_pad)
+                # 反投影回原始影像，保留原來估計的影像高度，讓疊圖的落點與俯視圖一致。
+                ground = _warp(np.linalg.inv(Mot[use]), _apply_h(np.linalg.inv(H), fused - foot_off))
+                if not np.isfinite(ground).all():
+                    raise ValueError('無法反投影雙鏡頭重心')
+            except (OSError, ValueError, TypeError, KeyError, IndexError, np.linalg.LinAlgError) as exc:
+                warnings.warn(f'略過第二台鏡頭，沿用單鏡頭重心：{exc}')
+                msg = str(exc)
+                code = next((c for k, c in (('軀幹', 'no_trunk'), ('扶桿', 'no_hold'), ('重疊', 'overlap'), ('缺', 'gaps'))
+                             if k in msg), 'other')
+                pair_info.update(status='fuse_failed', reason=code, detail=msg)
+            else:
+                pair_info.update(status='fused')
+                com[use] += ground - com_g[use]
+                com_g[use] = ground
+                com_pad[use] = fused
+                # 雙鏡頭的側軸只存於二維座標，保留精度以便投影後重現側鏡頭的位移。
+                for i, point in zip(np.flatnonzero(use), fused.round(6).tolist()):
+                    pad_out[i] = point
+                com_act = use
+                view['com_fusion'] = info
+                view['com_fusion']['ranges'] = [[int(a), int(b)] for a, b in _runs(use)]
         com_obs = com_pad @ com_axis
         both = planted['L'] & planted['R']
         fm = (foot_pad['L'] + foot_pad['R']) / 2
@@ -1113,22 +1402,47 @@ def analyze(vid_dir: str | Path, calib: dict | None = None, _swap_all: bool = Fa
             rel_v = com_obs - fm @ com_axis
         com_rel[both] = rel_v[both]
 
-    from .events import com_events
-    events, ev_stats = com_events(t, fps, com_obs, com_rel, steps, hold_mask, axis_info, PANEL_CM)
+    # 重心統計與事件只看遊玩中（亮燈步的範圍）；frames 仍輸出完整曲線
+    com_obs_a = np.where(com_act, com_obs, np.nan); com_rel_a = np.where(com_act, com_rel, np.nan)
+    conf_mean = float(np.mean(com_conf[com_act])) if com_act.any() else 0.0
+    events, ev_stats = com_events(t, fps, com_obs_a, com_rel_a, steps, hold_mask, axis_info, PANEL_CM,
+                                  conf=com_conf if conf_mean >= COM_CONF_OK else None)
+    from .events import ALERT_CM, ALERT_REL, estimate_bpm, same_foot_runs
+    # 警示：比這支影片一般的事件明顯大（中位數 × ALERT_REL），而且至少 ALERT_CM
+    dev_cm = [e['dev_cm'] for e in events if e['dev_cm'] is not None]
+    alert_cm = max(ALERT_CM, ALERT_REL * float(np.median(dev_cm))) if dev_cm else ALERT_CM
+    for e in events:
+        e['alert'] = bool(e['dev_cm'] is not None and e['dev_cm'] >= alert_cm)
+    ev_stats['alert_cm'] = _r(alert_cm, 1)
+    bpm_user = (calib or {}).get('bpm')
+    bpm = float(bpm_user) if bpm_user else estimate_bpm(steps)
+    tempo = dict(bpm=bpm, source='user' if bpm_user else ('estimate' if bpm else None))
+    runs = same_foot_runs(steps, bpm)
 
     metrics, advice = _metrics_and_advice(
-        t, fps, view, steps, swings, com_obs, com_rel, axis_info, hip_h, leg_px / S_glob, knee, planted,
+        t, fps, view, steps, swings, com_obs_a, com_rel_a, axis_info, hip_h, leg_px / S_glob, knee, planted,
         side_view, hold, source, com_mode, play_s=play.sum() / fps, use_lights=use_lights)
     _heel_and_event_advice(metrics, advice, steps, events, ev_stats, axis_info)
+    metrics['com_conf'] = _r(conf_mean, 2)
+    metrics['com_source_pct'] = {COM_SRC[k]: _r(float(np.mean(com_src[com_act] == k)) * 100, 1)
+                                 for k in COM_SRC} if com_act.any() else None
+    if conf_mean < COM_CONF_OK and not view.get('com_fusion'):   # 雙鏡頭時上半身由側面鏡頭補上，不加「看不清楚上半身」
+        _com_low_conf(advice)
+    if view.get('com_fusion'):
+        # 雙鏡頭重心只驗證過「移動量」（和 Astra 看畫面的判斷比），沒驗證「停在哪」：不給位置類建議（偏哪邊、相對雙腳）
+        advice[:] = [a for a in advice if not (a['area'] == '重心' and a['title']['zh'].startswith(('重心偏', '重心相對雙腳')))]
 
     grid = _grid_lines(pts, view) if pts is not None else []
     result = {
         'langs': list(LANGS),                    # 放第一個：伺服器只讀檔頭就能判斷是否缺語言
+        'schema': SCHEMA,                        # 第二個：輸出格式版本，舊版檔案會重新分析
         'id': vid_dir.name, 'meta': meta, 'fps': _r(fps, 2),
         'view': {**view, 'com_axis': [_r(v) for v in com_axis] if com_axis is not None else None,
                  'com_axis_names': axis_info,
                  'side_view': bool(side_view), 'forward_img': [_r(f[0]), _r(f[1])],
-                 'com_mode': com_mode, 'arm_est_pct': {s: _r(float(arm_est[s].mean()) * 100, 1) for s in LEG}, 'vp': [_r(v, 6) for v in vp] if vp is not None else None,
+                 'com_mode': com_mode, 'com_source_names': COM_SRC,
+                 'com_conf_mean': _r(float(np.mean(com_conf[com_act])) if com_act.any() else None, 2),
+                 'arm_est_pct': {s: _r(float(arm_est[s].mean()) * 100, 1) for s in LEG}, 'vp': [_r(v, 6) for v in vp] if vp is not None else None,
                  'ref_frame': int(ref_frame),
                  'camera_drift_px': _r(float(np.nanmax(np.linalg.norm(
                      _warp(Mot, np.tile([meta['width'] / 2, meta['height'] * 0.8], (n, 1)))
@@ -1138,13 +1452,17 @@ def analyze(vid_dir: str | Path, calib: dict | None = None, _swap_all: bool = Fa
                         'grid': grid, 'foot_ext': list(foot_ext), 'fit': fit_info,
                         'sole_h': _r(sole_h, 1), 'foot_offset': [_r(foot_off[0]), _r(foot_off[1])],
                         'light_only_steps': n_light_only, 'model_only_steps': n_model_only,
-                        'lights': use_lights, 'hidden_arms': sorted(hidden_arms)},
+                        'reassigned_steps': n_reassigned,
+                        'light_colors': glow_info.get('colors'), 'light_red_share': glow_info.get('red_share'),
+                        'orientation_suspect': _orientation_suspect(glow_info.get('colors')),
+                        'lights': use_lights, 'hidden_arms': sorted(hidden_arms), 'swap_feet': flip_feet},
         'frames': {
             't': [_r(v) for v in t],
-            'kpts': np.round(np.nan_to_num(np.where(rel[..., None], X, np.nan), nan=-1), 1).tolist(),
+            'kpts': np.round(np.nan_to_num(np.where(rel_out[..., None], X_disp, np.nan), nan=-1), 1).tolist(),
             'score': np.round(S, 2).tolist(),
-            'com': _pts(com), 'com_ground': _pts(com_g), 'com_pad': _pts(com_pad),
+            'com': _pts(com), 'com_ground': _pts(com_g), 'com_pad': pad_out,
             'com_obs': [_r(v) for v in com_obs], 'com_rel': [_r(v) for v in com_rel],
+            'com_source': com_src.tolist(), 'com_conf': [_r(v, 2) for v in com_conf],
             'hip_h': [_r(v) for v in hip_h],
             'foot_pad': {s: _pts(foot_pad[s]) for s in LEG},
             'ground': {s: _pts(g[s]) for s in LEG},
@@ -1156,6 +1474,7 @@ def analyze(vid_dir: str | Path, calib: dict | None = None, _swap_all: bool = Fa
         },
         'steps': steps, 'swings': swings, 'metrics': metrics, 'advice': advice,
         'events': events, 'event_stats': ev_stats,
+        'tempo': tempo, 'same_foot': runs,
     }
     (vid_dir / 'analysis.json').write_text(json.dumps(result, ensure_ascii=False), encoding='utf-8')
     return result
@@ -1268,6 +1587,7 @@ CAUSE_TXT = {
            'bar_release': 'hand off the bar', 'fast': 'denser than usual'},
 }
 LANGS = ('zh', 'ja', 'en')      # analysis.json 的建議語言；少了某語言的舊檔，伺服器會重新分析
+SCHEMA = 9                      # 輸出格式版本（6：重心警示、BPM、同腳連踩、雙鏡頭重心；7：雙鏡頭時不給重心位置建議；8：腳跟不會被拉過腳尖；9：改成只修顯示方向 steps[].show_vec，分析回到 7）
 # 後端短標籤的日文／英文（方向、腳的部位）；中文即原字串
 JA = {'左右': '左右', '前後': '前後', '斜向（↖↘）': '斜め（↖↘）', '斜向（↗↙）': '斜め（↗↙）',
       '右': '右', '左': '左', '後': '後ろ', '前': '前',
@@ -1281,6 +1601,24 @@ EN = {'左右': 'left–right', '前後': 'front–back', '斜向（↖↘）': 
       '腳尖': 'toe', '腳跟': 'heel', '全腳': 'whole foot', '腳掌中段': 'mid-foot', '未碰到': 'no contact'}
 ja = lambda s: JA.get(s, s)
 en = lambda s: EN.get(s, s)
+
+
+COM_CONF_OK = 0.5     # 遊玩中重心平均可信度低於這個值：重心建議降級並加註（例如腳部特寫看不到上半身）
+COM_LOW_NOTE = ('（這支影片看不清楚上半身，重心是用腿和髖部推估的，數字僅供參考。）',
+                '（この動画では上半身がよく見えないため、重心は脚と股関節から推定しています。数値は参考程度にしてください。）',
+                ' (The upper body is not clearly visible in this video, so the balance point is estimated from the legs '
+                'and hips. Treat these numbers as a rough guide.)')
+
+
+def _com_low_conf(A):
+    """重心可信度不足：重心類建議最多到「注意」，並在依據後面加註。"""
+    for a in A:
+        if a['area'] != '重心':
+            continue
+        if a['level'] == 'bad':
+            a['level'] = 'warn'
+        for lang, note in zip(LANGS, COM_LOW_NOTE):
+            a['evidence'][lang] = a['evidence'][lang] + note
 
 
 def _adv(A, area, level, title, evidence, fix):
@@ -1314,30 +1652,9 @@ def _heel_and_event_advice(M, A, steps, events, ev_stats, axis):
     # 腳跟離地（只算中／高信心）
     conf = [s for s in steps if s.get('conf') in ('high', 'medium') and s.get('heel_lift') is not None]
     M['conf_counts'] = {c: sum(1 for s in steps if s.get('conf') == c) for c in ('high', 'medium', 'low')}
-    if len(conf) >= 20:
-        per = {}
-        for s in conf:
-            k = s.get('panel')
-            if k in ARROW_SYM.values():
-                per.setdefault(k, []).append(s['heel_up'])
-        M['heel_up_pct'] = _r(100 * np.mean([s['heel_up'] for s in conf]), 1)
-        M['heel_up_by_arrow'] = {k: dict(n=len(v), pct=_r(100 * np.mean(v), 1)) for k, v in per.items() if len(v) >= 5}
-        flat = [k for k, v in M['heel_up_by_arrow'].items() if v['pct'] < 30]
-        txt = ' '.join(f"{k} {v['pct']:.0f}%" for k, v in M['heel_up_by_arrow'].items())
-        p = M['heel_up_pct']
-        _adv(A, '踩點', 'info',
-             ('腳跟離地（踮腳踩）比例', 'かかとが浮いている割合（前足部で踏む）', 'Heel up (stepping with the front of the foot)'),
-             (f'可信的 {len(conf)} 步中，{p:.0f}% 落地時腳跟離地超過 {HEEL_UP_CM} cm；各箭頭：{txt}。',
-              f'信頼できる {len(conf)} 歩のうち {p:.0f}% は、着地時にかかとが {HEEL_UP_CM} cm 以上浮いていました。矢印別：{txt}。',
-              f'Of {len(conf)} reliable steps, {p:.0f}% landed with the heel more than {HEEL_UP_CM} cm off the panel. By arrow: {txt}.'),
-             ('高密度時用前腳掌踩（腳跟不落地）比較快、也比較不震；'
-              + (f'{"、".join(flat)} 大多整隻腳踩平，這幾個方向可以試著只用前腳掌點板。' if flat else '各方向都有用前腳掌踩，維持即可。'),
-              '高密度では前足部で踏む（かかとを下ろさない）方が速く、衝撃も少なくなります。'
-              + (f'{"・".join(flat)} はほとんど足裏全体で踏んでいるので、前足部だけでパネルをタッチするよう試してみましょう。'
-                 if flat else 'どの方向も前足部で踏めているので、この調子で。'),
-              'In dense streams, stepping with the front of your foot (heel stays up) is faster and easier on your body. '
-              + (f'You step on {", ".join(flat)} mostly with the whole foot. Try to tap these panels with only the front of your foot.'
-                 if flat else 'You already use the front of your foot on every arrow. Keep it up.')))
+    # 「腳跟離地（踮腳）」不再對使用者報告：2026-12-17 看圖驗證（使用者＋Astra）腳跟其實都有踩下去，
+    # 只是不一定壓在板的感應區上；2D 腳掌傾角量到的不是腳跟高度。heel_up 仍保留給內部定位腳的位置用
+    # （拿掉會讓兩台鏡頭的腳別一致率從 95.5% 掉到 93.7%）。
     # 重心事件
     if events:
         M['events'] = len(events)

@@ -85,6 +85,9 @@ main { display: grid; grid-template-columns: minmax(0, 1fr) 400px; gap: 12px; pa
 .evh { font-variant-numeric: tabular-nums; }
 .chip { display: inline-block; font-size: 11px; padding: 0 6px; margin: 3px 4px 0 0; border-radius: 4px; background: #3b2433; color: #f9a8d4; }
 .chip.dim { background: #222734; color: var(--muted); }
+.alert { display: inline-block; font-size: 11px; font-weight: bold; padding: 0 6px; border-radius: 4px; background: #dc2626; color: #fff; }
+.evrow.run { border-left-color: #60a5fa; }
+.evrow.run.sel { background: #1d2433; border-color: #60a5fa; }
 .seq { margin-top: 4px; display: flex; flex-wrap: wrap; gap: 3px; }
 .sq { font-size: 12px; padding: 0 4px; border-radius: 3px; font-variant-numeric: tabular-nums; }
 .sq.L { background: rgba(56,189,248,.18); color: var(--L); }
@@ -108,3 +111,16 @@ dialog .row { display: flex; justify-content: flex-end; gap: 8px; }
   main { grid-template-columns: 1fr; height: auto; }
   #stage { min-height: 50vh; }
 }
+
+/* 兩台鏡頭 */
+#sideVideo { position: absolute; right: 8px; bottom: 8px; width: 36%; max-height: 45%; object-fit: contain; background: #000;
+  border: 1px solid #3b4252; border-radius: 6px; z-index: 3; }
+#pairBar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 0 0 8px; color: var(--muted); font-size: 13px; }
+#pairBar[hidden] { display: none; }
+#pairBar .ok { color: #34d399; } #pairBar .warn { color: #fbbf24; }
+#pairBar button { font-size: 12px; padding: 2px 8px; }
+dialog.wide { width: min(980px, 96vw); }
+dialog .modes { display: flex; flex-direction: column; gap: 2px; }
+dialog .modes label, dialog label.inline { flex-direction: row; align-items: center; gap: 6px; margin: 2px 0; color: var(--text); }
+dialog .row.left { justify-content: flex-start; }
+#pickCanvas { display: block; max-width: 100%; max-height: 52vh; cursor: crosshair; border: 1px solid var(--line); border-radius: 6px; margin-top: 6px; }
