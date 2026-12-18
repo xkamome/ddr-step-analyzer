@@ -103,8 +103,16 @@ async function saveOpts() {
 // 分析用的「腳長延伸」是亮燈判定的寬容範圍（會讓腳看起來約 38 cm），畫圖時不用它，
 // 改用骨架量到的腳長中位數 × 1.1（鞋子比腳長一點）。
 const SHOE_MARGIN = 1.1, SHOE_W = 0.38, MOVE_S = 0.35;
+// 腳的方向：9 版起用分析給的 show_vec（腳跟抬高補償過頭時已修正）；null＝方向不可靠（ang 為 null，之後借鄰近步或不畫方向）；
+// 舊版沒有這個欄位 → 用 heel_pad→toe_pad。
 function footPose(s, Lf) {
-  const hx = s.heel_pad[0], hy = s.heel_pad[1], tx = s.toe_pad[0], ty = s.toe_pad[1];
+  const tx = s.toe_pad[0], ty = s.toe_pad[1];
+  const has = 'show_vec' in s, sv = s.show_vec;
+  if (has && !sv) {
+    const p = s.pad && s.pad[0] != null && s.part && s.part !== '未碰到' ? s.pad : s.toe_pad;
+    return { cx: p[0], cy: p[1], ang: null };
+  }
+  const hx = has ? tx - sv[0] : s.heel_pad[0], hy = has ? ty - sv[1] : s.heel_pad[1];
   let ux = tx - hx, uy = ty - hy; const n = Math.hypot(ux, uy) || 1; ux /= n; uy /= n;
   let cx = (hx + tx) / 2, cy = (hy + ty) / 2;
   if (s.pad && s.pad[0] != null && s.part && s.part !== '未碰到') {
@@ -117,15 +125,24 @@ function footPose(s, Lf) {
 function buildFootTracks(A) {
   const n = A.frames.t.length, fps = A.fps || 30;
   const ok = s => s.heel_pad && s.heel_pad[0] != null && s.toe_pad && s.toe_pad[0] != null;
-  const lens = A.steps.filter(ok).map(s => Math.hypot(s.toe_pad[0] - s.heel_pad[0], s.toe_pad[1] - s.heel_pad[1])).sort((a, b) => a - b);
-  const Lf = SHOE_MARGIN * (lens.length ? lens[Math.floor(lens.length / 2)] : 0.85);
+  const lens = A.steps.filter(ok).map(s => 'show_vec' in s ? (s.show_vec ? Math.hypot(...s.show_vec) : null)
+    : Math.hypot(s.toe_pad[0] - s.heel_pad[0], s.toe_pad[1] - s.heel_pad[1])).filter(v => v != null).sort((a, b) => a - b);
+  const med = lens.length ? lens[Math.floor(lens.length / 2)] : 0.85;
+  const Lf = SHOE_MARGIN * (med >= 0.35 && med <= 1.15 ? med : 0.85);   // 投影失真（腳長不合理）時用一般鞋長
   A.shoeLen = Lf;
   A.track = {};
   for (const f of ['L', 'R']) {
     const ss = A.steps.filter(s => s.foot === f && ok(s)).sort((a, b) => a.frame - b.frame);
     const tr = new Array(n).fill(null);
     const P = ss.map(s => ({ ...footPose(s, Lf), s }));
-    const lerpAng = (a, b, k) => { let d = b - a; while (d > Math.PI) d -= 2 * Math.PI; while (d < -Math.PI) d += 2 * Math.PI; return a + d * k; };
+    // 方向不可靠的步：借 1 秒內同一隻腳最近一步的方向；都沒有就不畫方向
+    P.forEach((p, k) => {
+      if (p.ang != null) return;
+      let best = null;
+      for (const q of P) if (q.ang != null && Math.abs(q.s.frame - p.s.frame) <= fps && (!best || Math.abs(q.s.frame - p.s.frame) < Math.abs(best.s.frame - p.s.frame))) best = q;
+      if (best) { p.ang = best.ang; p.borrowed = 1; }
+    });
+    const lerpAng = (a, b, k) => { if (a == null || b == null) return k < 0.5 ? a : b; let d = b - a; while (d > Math.PI) d -= 2 * Math.PI; while (d < -Math.PI) d += 2 * Math.PI; return a + d * k; };
     P.forEach((p, k) => {
       for (let i = p.s.frame; i <= Math.min(n - 1, p.s.end); i++) tr[i] = { ...p, air: 0 };
       const q = P[k + 1];
@@ -149,6 +166,13 @@ function buildFootTracks(A) {
 const SHOE = [[-0.5, 0], [-0.47, 0.5], [-0.36, 0.78], [-0.12, 0.72], [0.12, 0.86], [0.3, 1.0], [0.43, 0.85], [0.5, 0.4],
   [0.49, -0.2], [0.4, -0.72], [0.22, -0.9], [0.0, -0.8], [-0.2, -0.7], [-0.38, -0.72], [-0.47, -0.45]];
 function drawShoe(g, P, pose, foot, Lf, { alpha = 0.85, heelUp = false, outline = '#fff', dashed = false } = {}) {
+  if (pose.ang == null) {                                // 方向不可靠：只畫落點（圓），不畫腳跟腳尖
+    const [x, y] = P(pose.cx, pose.cy), [x2] = P(pose.cx + SHOE_W * Lf / 2, pose.cy);
+    g.beginPath(); g.arc(x, y, Math.max(4, Math.abs(x2 - x)), 0, 7);
+    g.fillStyle = COL[foot]; g.globalAlpha = alpha; g.fill(); g.globalAlpha = 1;
+    g.strokeStyle = outline; g.lineWidth = 1.5; g.setLineDash(dashed ? [3, 3] : []); g.stroke(); g.setLineDash([]);
+    return;
+  }
   const ux = Math.cos(pose.ang), uy = Math.sin(pose.ang);
   const side = foot === 'L' ? 1 : -1;                    // 大拇趾側朝向另一隻腳
   const vx = -uy * side, vy = ux * side, W = SHOE_W * Lf / 2;
