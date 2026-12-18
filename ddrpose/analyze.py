@@ -1293,21 +1293,30 @@ def analyze(vid_dir: str | Path, calib: dict | None = None, _swap_all: bool = Fa
         else:
             com_axis = com_axis if com_axis[1] > 0 else -com_axis
         axis_info = _axis_names(com_axis)
-        # 選用：同一場、逐幀同步的第二鏡頭 analysis.json。只修正重心，
-        # 腳部軸仍看不到軀幹，保留原本的低可信度及主鏡頭來源。
-        paired = vid_dir / 'com_side.json'
-        if view['mode'] == 'homography' and com_mode == 'pelvis' and paired.is_file():
+        # 選用：同一場的第二台鏡頭（pair.json → 第二台的 analysis.json，踏板燈對齊時間；或實驗用的 com_side.json）。
+        # 只修正重心，腳部軸仍看不到軀幹，保留原本的低可信度及主鏡頭來源。
+        from .pair import load_side
+        side_data, pair_info = load_side(vid_dir, t, fps, {ARROW_SYM[k]: v for k, v in lights.items()} if lights else None)
+        if pair_info is not None:
+            view['pair'] = pair_info
+            if side_data is not None and not (view['mode'] == 'homography' and com_mode == 'pelvis'):
+                pair_info.update(status='not_needed')          # 主影片自己就看得到上半身
+        if side_data is not None and view['mode'] == 'homography' and com_mode == 'pelvis':
             from .paired_com import fuse
             try:
-                side_data = json.loads(paired.read_text(encoding='utf-8'))
                 use, fused, info = fuse(side_data, t, fps, com_act, X, Mot, pts, com_axis, com_pad)
                 # 反投影回原始影像，保留原來估計的影像高度，讓疊圖的落點與俯視圖一致。
                 ground = _warp(np.linalg.inv(Mot[use]), _apply_h(np.linalg.inv(H), fused - foot_off))
                 if not np.isfinite(ground).all():
                     raise ValueError('無法反投影雙鏡頭重心')
             except (OSError, ValueError, TypeError, KeyError, IndexError, np.linalg.LinAlgError) as exc:
-                warnings.warn(f'略過 com_side.json，沿用單鏡頭重心：{exc}')
+                warnings.warn(f'略過第二台鏡頭，沿用單鏡頭重心：{exc}')
+                msg = str(exc)
+                code = next((c for k, c in (('軀幹', 'no_trunk'), ('扶桿', 'no_hold'), ('重疊', 'overlap'), ('缺', 'gaps'))
+                             if k in msg), 'other')
+                pair_info.update(status='fuse_failed', reason=code, detail=msg)
             else:
+                pair_info.update(status='fused')
                 com[use] += ground - com_g[use]
                 com_g[use] = ground
                 com_pad[use] = fused

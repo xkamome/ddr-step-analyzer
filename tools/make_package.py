@@ -11,7 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 INCLUDE = ['server.py', 'requirements.txt', 'setup.bat', 'start.bat', 'README.md', 'README.zh-TW.md', 'README.en.md', 'LICENSE',
-           'はじめにお読みください.txt', 'README_FIRST.txt', 'ddrpose', 'web', 'tools/setup.ps1']
+           'はじめにお読みください.txt', 'README_FIRST.txt', 'ddrpose', 'web', 'tools/setup.ps1', 'tools/colab_pose.ipynb']
 
 
 def main():

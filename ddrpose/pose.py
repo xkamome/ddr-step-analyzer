@@ -51,14 +51,15 @@ def _bbox_from_kpts(k, s, w, h, thr=0.3, expand=1.25):
     return np.array([max(0, cx - hw), max(0, cy - hh), min(w, cx + hw), min(h, cy + hh)])
 
 
-def extract(video: str | Path, out_dir: str | Path, quality: str = 'accurate', progress=None):
+def extract(video: str | Path, out_dir: str | Path, quality: str = 'accurate', progress=None, device: str = 'cpu'):
+    """device：'cpu'（本機）或 'cuda'（Colab 的 GPU）。"""
     from rtmlib import YOLOX, RTMPose
 
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     pose_url, pose_size = POSE_MODELS[quality]
-    det = YOLOX(DET_URL, model_input_size=(640, 640), backend='onnxruntime', device='cpu')
-    pose = RTMPose(pose_url, model_input_size=pose_size, backend='onnxruntime', device='cpu')
+    det = YOLOX(DET_URL, model_input_size=(640, 640), backend='onnxruntime', device=device)
+    pose = RTMPose(pose_url, model_input_size=pose_size, backend='onnxruntime', device=device)
 
     cap = cv2.VideoCapture(str(video))
     n_est = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
