@@ -1359,7 +1359,7 @@ def analyze(vid_dir: str | Path, calib: dict | None = None, _swap_all: bool = Fa
     metrics['com_conf'] = _r(conf_mean, 2)
     metrics['com_source_pct'] = {COM_SRC[k]: _r(float(np.mean(com_src[com_act] == k)) * 100, 1)
                                  for k in COM_SRC} if com_act.any() else None
-    if conf_mean < COM_CONF_OK:
+    if conf_mean < COM_CONF_OK and not view.get('com_fusion'):   # 雙鏡頭時上半身由側面鏡頭補上，不加「看不清楚上半身」
         _com_low_conf(advice)
     if view.get('com_fusion'):
         # 雙鏡頭重心只驗證過「移動量」（和 Astra 看畫面的判斷比），沒驗證「停在哪」：不給位置類建議（偏哪邊、相對雙腳）
