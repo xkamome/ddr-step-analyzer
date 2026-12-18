@@ -22,7 +22,30 @@ def _r(x, d=3):
     return None if x is None or not np.isfinite(x) else round(float(x), d)
 
 
+def active_steps(steps):
+    """真正在玩的步：有亮燈的步；沒燈模式改用踩在箭頭板上的步（板外、中央的步可能是上機／準備動作）。"""
+    lit = [s for s in steps if s.get('lit')]
+    return lit or [s for s in steps if s.get('panel') in ARROWS4]
+
+
+def active_mask(t, steps, gap_s=6.0, pad_s=0.5):
+    """遊玩中（重心統計用）：active_steps 的時間，相隔超過 gap_s 秒就切段，每段前後各延伸 pad_s 秒。
+    排除上機、選歌、結算、下機時的身體移動。"""
+    t = np.asarray(t, float)
+    ts = sorted(s['t'] for s in active_steps(steps))
+    m = np.zeros(len(t), bool)
+    if not ts:
+        return ~m
+    a = ts[0]
+    for x, y in zip(ts, ts[1:] + [np.inf]):
+        if y - x > gap_s:
+            m |= (t >= a - pad_s) & (t <= x + pad_s)
+            a = y
+    return m
+
+
 def com_events(t, fps, com_obs, com_rel, steps, hold_mask, axis, panel_cm, target=15, lo=10, hi=20):
+    """com_obs／com_rel 在遊玩範圍外應已設為 NaN（見 active_mask）。"""
     n = len(t)
     v = np.asarray(com_obs, float)
     ok = np.isfinite(v)
@@ -32,8 +55,9 @@ def com_events(t, fps, com_obs, com_rel, steps, hold_mask, axis, panel_cm, targe
     d = np.where(ok, v - base, 0.0)
     d = uniform_filter1d(d, max(1, int(0.1 * fps)))
     d[~ok] = 0.0
-    if steps:                                   # 只看實際在踩的範圍：前後 1 秒內至少 3 步
-        st_t = np.array([s_['t'] for s_ in steps])
+    act = active_steps(steps)
+    if act:                                     # 只看實際在踩的範圍：前後 1 秒內至少 3 個亮燈（或箭頭板）步
+        st_t = np.array(sorted(s_['t'] for s_ in act))
         cnt = np.searchsorted(st_t, t + 1.0) - np.searchsorted(st_t, t - 1.0)
         d[cnt < 3] = 0.0
     d[(t < t[0] + 1.5) | (t > t[-1] - 1.5)] = 0.0   # 頭尾平滑邊界不可靠
@@ -66,7 +90,8 @@ def com_events(t, fps, com_obs, com_rel, steps, hold_mask, axis, panel_cm, targe
     hold_base = float(hold_any.mean()) if hold_any is not None else 0
 
     events = []
-    for i in sorted(picks):
+    spans = []
+    for i in picks:                             # 由大到小：展開後和已收的事件重疊就略過（同一個動作只列一次）
         pk = d[i]
         a = i
         while a > 0 and np.sign(d[a - 1]) == np.sign(pk) and abs(d[a - 1]) > 0.5 * abs(pk):
@@ -74,6 +99,8 @@ def com_events(t, fps, com_obs, com_rel, steps, hold_mask, axis, panel_cm, targe
         b = i
         while b < n - 1 and np.sign(d[b + 1]) == np.sign(pk) and abs(d[b + 1]) > 0.5 * abs(pk):
             b += 1
+        if any(a <= b2 and a2 <= b for a2, b2 in spans):
+            continue
         t0, t1 = float(t[a]), float(t[b])
         # 類型：重心離開雙腳（相對雙腳也變很多）或整個人移過去（腳跟著走）
         typ = 'travel'
@@ -108,6 +135,8 @@ def com_events(t, fps, com_obs, com_rel, steps, hold_mask, axis, panel_cm, targe
             dir='pos' if pk > 0 else 'neg', type=typ, causes=causes,
             seq=[dict(t=s['t'], foot=s['foot'], panel=s.get('panel'), part=s.get('part'),
                       heel_up=s.get('heel_up')) for s in win]))
+        spans.append((a, b))
+    events.sort(key=lambda e: e['frame'])
 
     # 配置統計：每個三步配置之後 0.35 秒內的最大偏離，平均起來排序
     arrows = [s for s in steps if s.get('panel') in ARROWS4]

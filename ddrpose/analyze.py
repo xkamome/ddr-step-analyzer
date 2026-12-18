@@ -1235,11 +1235,14 @@ def analyze(vid_dir: str | Path, calib: dict | None = None, _swap_all: bool = Fa
             rel_v = com_obs - fm @ com_axis
         com_rel[both] = rel_v[both]
 
-    from .events import com_events
-    events, ev_stats = com_events(t, fps, com_obs, com_rel, steps, hold_mask, axis_info, PANEL_CM)
+    # 重心統計與事件只看遊玩中（亮燈步的範圍）；frames 仍輸出完整曲線
+    from .events import active_mask, com_events
+    com_act = active_mask(t, steps) & play
+    com_obs_a = np.where(com_act, com_obs, np.nan); com_rel_a = np.where(com_act, com_rel, np.nan)
+    events, ev_stats = com_events(t, fps, com_obs_a, com_rel_a, steps, hold_mask, axis_info, PANEL_CM)
 
     metrics, advice = _metrics_and_advice(
-        t, fps, view, steps, swings, com_obs, com_rel, axis_info, hip_h, leg_px / S_glob, knee, planted,
+        t, fps, view, steps, swings, com_obs_a, com_rel_a, axis_info, hip_h, leg_px / S_glob, knee, planted,
         side_view, hold, source, com_mode, play_s=play.sum() / fps, use_lights=use_lights)
     _heel_and_event_advice(metrics, advice, steps, events, ev_stats, axis_info)
 
