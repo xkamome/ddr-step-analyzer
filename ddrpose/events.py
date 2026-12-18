@@ -22,6 +22,18 @@ def _r(x, d=3):
     return None if x is None or not np.isfinite(x) else round(float(x), d)
 
 
+def _span(d, i):
+    """峰值 i 往前後延伸到偏移掉到一半（或換邊）為止。"""
+    pk = d[i]
+    a = i
+    while a > 0 and np.sign(d[a - 1]) == np.sign(pk) and abs(d[a - 1]) > 0.5 * abs(pk):
+        a -= 1
+    b = i
+    while b < len(d) - 1 and np.sign(d[b + 1]) == np.sign(pk) and abs(d[b + 1]) > 0.5 * abs(pk):
+        b += 1
+    return a, b
+
+
 def active_steps(steps):
     """真正在玩的步：有亮燈的步；沒燈模式改用踩在箭頭板上的步（板外、中央的步可能是上機／準備動作）。"""
     lit = [s for s in steps if s.get('lit')]
@@ -79,7 +91,8 @@ def com_events(t, fps, com_obs, com_rel, steps, hold_mask, axis, panel_cm, targe
         if len(picks) >= target and a < max(0.12, 2.5 * mad):
             break
         picks.append(i)
-        taken[max(0, i - gap):i + gap + 1] = True
+        a_, b_ = _span(d, i)                    # 同一段偏移（含長時間停在一邊）只挑一次，名額留給別的動作
+        taken[max(0, min(a_, i - gap)):max(b_, i + gap) + 1] = True
     if len(picks) < lo:
         picks = picks[:len(picks)]
 
@@ -95,12 +108,7 @@ def com_events(t, fps, com_obs, com_rel, steps, hold_mask, axis, panel_cm, targe
     spans = []
     for i in picks:                             # 由大到小：展開後和已收的事件重疊就略過（同一個動作只列一次）
         pk = d[i]
-        a = i
-        while a > 0 and np.sign(d[a - 1]) == np.sign(pk) and abs(d[a - 1]) > 0.5 * abs(pk):
-            a -= 1
-        b = i
-        while b < n - 1 and np.sign(d[b + 1]) == np.sign(pk) and abs(d[b + 1]) > 0.5 * abs(pk):
-            b += 1
+        a, b = _span(d, i)
         if any(a <= b2 and a2 <= b for a2, b2 in spans):
             continue
         t0, t1 = float(t[a]), float(t[b])
