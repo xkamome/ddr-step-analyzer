@@ -74,6 +74,16 @@ def _crop(src: str, rect, d: Path) -> Path:
     return out
 
 
+_alocks: dict[str, threading.RLock] = {}
+
+
+def _alock(d: Path) -> threading.RLock:
+    """同一場（主影片＋側面鏡頭）一次只跑一個分析：同時跑會寫同一個 analysis.json，也可能讀到寫一半的內容。"""
+    key = (read_pair(d) or {}).get('main') or d.name
+    with lock:
+        return _alocks.setdefault(key, threading.RLock())
+
+
 def _worker():
     while True:
         vid = work.get()
@@ -95,7 +105,8 @@ def _worker():
             P.extract(src, d, jobs[vid].get('quality', 'accurate'),
                       progress=lambda i, n, eta: _set(vid, progress=round(i / max(n, 1), 3), eta=round(eta)))
             _set(vid, status='analyze')
-            A.analyze(d)
+            with _alock(d):
+                A.analyze(d)
             _set(vid, status='done', progress=1)
         except Exception as e:  # noqa: BLE001
             traceback.print_exc()
@@ -219,13 +230,29 @@ def add_video(req: AddReq):
     return {'id': _enqueue(src, req.quality)}
 
 
-@app.post('/api/upload')
-async def upload(file: UploadFile = File(...), quality: str = Form('accurate')):
+def _save_upload(file: UploadFile) -> Path:
+    """存進 data/_uploads。檔名已經有了就加編號：兩支手機都可能拍出 IMG_0001.MOV，不能蓋掉先傳的。"""
     UPLOADS.mkdir(parents=True, exist_ok=True)
-    dst = UPLOADS / Path(file.filename or 'video.mp4').name
-    with dst.open('wb') as out:
-        shutil.copyfileobj(file.file, out, length=8 << 20)
-    return {'id': _enqueue(dst, quality)}
+    name = Path(Path(file.filename or '').name or 'video.mp4')
+    dst, i = UPLOADS / name, 2
+    while True:
+        try:
+            out = dst.open('xb')
+            break
+        except FileExistsError:
+            dst, i = UPLOADS / f'{name.stem}_{i}{name.suffix}', i + 1
+    try:
+        with out:
+            shutil.copyfileobj(file.file, out, length=8 << 20)
+    except BaseException:
+        dst.unlink(missing_ok=True)
+        raise
+    return dst
+
+
+@app.post('/api/upload')
+def upload(file: UploadFile = File(...), quality: str = Form('accurate')):
+    return {'id': _enqueue(_save_upload(file), quality)}
 
 
 def _vdir(vid: str) -> Path:
@@ -235,19 +262,31 @@ def _vdir(vid: str) -> Path:
     return d
 
 
+def _analysis_json(d: Path) -> Response:
+    """在 _alock 裡整份讀完再送出，送到一半才不會被下一次分析改寫。"""
+    return Response((d / 'analysis.json').read_bytes(), media_type='application/json')
+
+
 @app.get('/api/videos/{vid}/analysis')
 def get_analysis(vid: str):
     d = _vdir(vid)
     if not (d / 'pose.npz').exists():
         raise HTTPException(409, _msg('骨格認識がまだ終わっていません', '姿勢擷取尚未完成', 'Skeleton detection is not finished yet'))
-    pair = read_pair(d)
-    if pair and pair.get('side'):       # 第二台鏡頭有骨架但還沒分析 → 先分析它，主影片才用得上
-        sd = DATA / pair['side']
-        if (sd / 'pose.npz').exists() and _stale(sd):
-            A.analyze(sd)
-    if _stale(d):
-        A.analyze(d)
-    return FileResponse(d / 'analysis.json', media_type='application/json')
+    with _alock(d):
+        pair = read_pair(d)
+        if pair and pair.get('side'):       # 第二台鏡頭有骨架但還沒分析 → 先分析它，主影片才用得上
+            sd = DATA / pair['side']
+            if (sd / 'pose.npz').exists() and _stale(sd):
+                try:
+                    A.analyze(sd)
+                    if (jobs.get(sd.name) or {}).get('status') == 'error':
+                        _set(sd.name, status='done', progress=1)
+                except Exception as e:  # noqa: BLE001  側面失敗不能連主影片都打不開：記在側面的狀態，主影片照單鏡頭顯示
+                    traceback.print_exc()
+                    _set(sd.name, status='error', error=str(e))
+        if _stale(d):
+            A.analyze(d)
+        return _analysis_json(d)
 
 
 # ───────────── 兩台鏡頭 ─────────────
@@ -332,13 +371,9 @@ def get_frame(path: str, t: float = 10.0):
 
 
 @app.post('/api/upload_raw')
-async def upload_raw(file: UploadFile = File(...)):
+def upload_raw(file: UploadFile = File(...)):
     """只存檔、不分析（兩台鏡頭：之後再用 /api/pairs 或 /api/videos/{vid}/side 建立）。"""
-    UPLOADS.mkdir(parents=True, exist_ok=True)
-    dst = UPLOADS / Path(file.filename or 'video.mp4').name
-    with dst.open('wb') as out:
-        shutil.copyfileobj(file.file, out, length=8 << 20)
-    return {'path': str(dst)}
+    return {'path': str(_save_upload(file))}
 
 
 @app.post('/api/pairs')
@@ -391,7 +426,8 @@ def remove_side(vid: str):
                 (x / 'pair.json').unlink(missing_ok=True)
         main = d if pair.get('side') else DATA / pair['main']
         if (main / 'pose.npz').exists():
-            A.analyze(main)
+            with _alock(main):
+                A.analyze(main)
     return {'ok': True}
 
 
@@ -428,7 +464,7 @@ def colab_data(vid: str):
 
 
 @app.post('/api/videos/{vid}/colab/result')
-async def colab_result(vid: str, file: UploadFile = File(...)):
+def colab_result(vid: str, file: UploadFile = File(...)):      # 不能用 async：分析要跑很久，會卡住整個伺服器
     d, job, video = _colab_job(vid)
     try:
         with zipfile.ZipFile(file.file) as zf:
@@ -457,7 +493,13 @@ async def colab_result(vid: str, file: UploadFile = File(...)):
             'source': str(video), 'via': 'colab'}
     (d / 'meta.json').write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding='utf-8')
     _set(vid, status='analyze')
-    A.analyze(d)
+    try:
+        with _alock(d):
+            A.analyze(d)
+    except Exception as e:  # noqa: BLE001
+        traceback.print_exc()
+        _set(vid, status='error', error=str(e))
+        raise HTTPException(500, _msg(f'解析に失敗しました：{e}', f'分析失敗：{e}', f'The analysis failed: {e}'))
     _set(vid, status='done', progress=1)
     return {'ok': True}
 
@@ -470,17 +512,19 @@ def set_calibration(vid: str, req: CalibReq):
     cal = {**_opts_only(d), 'points': req.points}
     if req.foot_offset and len(req.foot_offset) == 2:
         cal['foot_offset'] = req.foot_offset
-    _write_calib(d, cal)
-    A.analyze(d)
-    return FileResponse(d / 'analysis.json', media_type='application/json')
+    with _alock(d):
+        _write_calib(d, cal)
+        A.analyze(d)
+        return _analysis_json(d)
 
 
 @app.delete('/api/videos/{vid}/calibration')
 def reset_calibration(vid: str):
     d = _vdir(vid)
-    _write_calib(d, _opts_only(d))
-    A.analyze(d)
-    return FileResponse(d / 'analysis.json', media_type='application/json')
+    with _alock(d):
+        _write_calib(d, _opts_only(d))
+        A.analyze(d)
+        return _analysis_json(d)
 
 
 @app.post('/api/videos/{vid}/options')
@@ -496,9 +540,10 @@ def set_options(vid: str, req: OptsReq):
         cal['swap_feet'] = True
     if req.bpm and 40 <= req.bpm <= 400:
         cal['bpm'] = round(float(req.bpm), 2)
-    _write_calib(d, cal)
-    A.analyze(d)
-    return FileResponse(d / 'analysis.json', media_type='application/json')
+    with _alock(d):
+        _write_calib(d, cal)
+        A.analyze(d)
+        return _analysis_json(d)
 
 
 @app.post('/api/heartbeat')
@@ -569,6 +614,9 @@ def main():
             jobs[d.name] = job
             if job.get('status') not in ('done', 'error') and not (d / 'pose.npz').exists():
                 work.put(d.name)
+            elif job.get('status') == 'analyze':         # 分析到一半就關掉了：骨架還在，打開影片時會重新分析
+                (d / 'analysis.json').unlink(missing_ok=True)
+                _set(d.name, status='done', progress=1)
     threading.Thread(target=_worker, daemon=True).start()
     server = uvicorn.Server(uvicorn.Config(app, host='127.0.0.1', port=PORT, log_level='warning'))
     if '--no-auto-exit' not in sys.argv:
