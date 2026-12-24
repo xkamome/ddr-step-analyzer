@@ -180,24 +180,21 @@ ALERT_REL = 1.2         # 而且要比這支影片事件的中位數大 20% 以�
 
 def estimate_bpm(steps, win_s=15.0, lo=100.0, hi=200.0):
     """從遊玩步的時間推估 BPM（踏板燈是踩了才亮，反映的是玩家踩點，所以只是推估）。
-    每 win_s 秒找四分音符網格最對齊的 BPM，摺到 lo–hi 之間，取中位數。"""
+    lo–hi 之間的每個 BPM，看步的時間和它的四分、八分、十六分網格各對齊多少，三個相加；
+    每 win_s 秒算一次（容許段落間錯開），全部窗加總後取最高的 BPM。
+    三連音（12 分）為主、或 BPM 不在 lo–hi 的歌推不準，要請使用者填。"""
     t = np.array(sorted(s['t'] for s in active_steps(steps)))
     if len(t) < 30:
         return None
-    Bs = np.arange(lo * 0.5, hi * 2, 0.1)
-    est = []
+    Bs = np.arange(lo, hi + 0.05, 0.1)
+    score = np.zeros(len(Bs))
     for w0 in np.arange(t[0], t[-1], win_s):
         tt = t[(t >= w0) & (t < w0 + win_s)]
         if len(tt) < 20:
             continue
-        c = np.abs(np.exp(2j * np.pi * np.outer(Bs, tt) / 60).mean(1))
-        b = Bs[int(np.argmax(c))]
-        while b >= hi:
-            b /= 2
-        while b < lo:
-            b *= 2
-        est.append(b)
-    return round(float(np.median(est)), 1) if est else None
+        for k in (1, 2, 4):                     # 四分、八分、十六分
+            score += np.abs(np.exp(2j * np.pi * np.outer(k * Bs, tt) / 60).mean(1))
+    return round(float(Bs[int(np.argmax(score))]), 1) if score.any() else None
 
 
 def same_foot_runs(steps, bpm, tol=1.35):

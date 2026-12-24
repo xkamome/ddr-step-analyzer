@@ -319,11 +319,13 @@ New in v2.0:
   It uses each foot's distance to the lit panel, whether the skeleton saw that foot land, and the step pattern
   (two panels lit together → two feet; fast steps on different panels → usually alternate feet; jacks are not penalized).
 - **Motion of every step** (`ddrpose/step_motion.py`): takeoff, lift height, path and settle for every final step,
-  including the steps added from the lights.
+  including the steps added from the lights. Videos without lights use the steps estimated by the model; their lift height
+  only counts steps where the foot moved at least 0.3 panels (this drops false steps), so treat it as a rough guide.
 - **Skeleton** (`ddrpose/kinematic_filter.py`): spikes are removed for both measurement and display.
   The displayed skeleton is also smoothed (strongly when slow, hardly when fast) and a planted foot is held at its own position.
 - **Balance events** (`ddrpose/events.py`): only during play; ⚠ when an event is at least max(5 cm, 1.2 × the median event).
-  **Same-foot runs**: the same foot within 1.35 × a 16th note (BPM entered by the user, or estimated from the steps, 100–200).
+  **Same-foot runs**: the same foot within 1.35 × a 16th note (BPM entered by the user, or estimated from the steps, 100–200:
+  how well the steps line up with the quarter, 8th and 16th note grid; not reliable for songs built on triplets).
 - **Two cameras** (`ddrpose/pair.py`, `ddrpose/paired_com.py`): a stream layout is cropped into two videos (frame-synchronized);
   two separate videos are lined up by cross-correlating their panel lights. The side camera must also be calibrated
   (its lights must match the feet camera's). The balance point is then fused:

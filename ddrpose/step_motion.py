@@ -11,8 +11,14 @@ from __future__ import annotations
 
 import numpy as np
 
+from .events import active_steps
+
 MOVE = 1.0      # 腳速（小腿長／秒）超過＝在動（同 detect_contacts 的 enter）
 STILL = 0.6     # 低於＝站穩
+# 沒亮燈的影片，模型會多抓約一半的假步（腳其實沒動），抬腳中位數被拉到接近 0。
+# 腳在踏板上至少移動這麼多（格）才算一次抬腳；把 9 份有亮燈的分析當成沒燈重跑，
+# 中位數和亮燈版的平均差 0.63 → 0.36 cm（門檻 0.2–0.4 結果差不多）。
+MIN_MOVE_UNLIT = 0.3
 
 
 def _r(x, d=3):
@@ -20,8 +26,10 @@ def _r(x, d=3):
 
 
 def measure(steps, fps, t, speed, heel, toe, foot_pad, S_loc, shank_cm, max_swing_s=1.2):
-    """為 steps 裡每個箭頭步加上 st['motion']；回傳和舊版 swings 相同格式的清單（給既有的抬腳指標用）。"""
+    """為 steps 裡每個箭頭步加上 st['motion']；回傳和舊版 swings 相同格式的清單（給既有的抬腳指標用）。
+    有亮燈的影片只量亮燈的步；整支都沒有亮燈時，量踩在箭頭板上的步（模型或骨架判定的）。"""
     n = len(t)
+    targets = {id(st) for st in active_steps(steps)}
     swings = []
     by_foot = {}
     for st in sorted(steps, key=lambda s: s['frame']):
@@ -29,8 +37,9 @@ def measure(steps, fps, t, speed, heel, toe, foot_pad, S_loc, shank_cm, max_swin
     for s, ss in by_foot.items():
         v = np.nan_to_num(speed[s], nan=0.0)
         for i, st in enumerate(ss):
-            if not st.get('lit'):
+            if id(st) not in targets:
                 continue
+            panel = st.get('lit') or st.get('panel')
             a = min(int(st['frame']), n - 1)
             prev = ss[i - 1] if i > 0 else None
             m = dict(valid=False, flags=[])
@@ -43,7 +52,7 @@ def measure(steps, fps, t, speed, heel, toe, foot_pad, S_loc, shank_cm, max_swin
             k = a
             while k > lo and v[k] < MOVE:          # 落地前幾幀可能已減速
                 k -= 1
-            jack = prev is not None and m.get('from_panel') == st.get('lit')
+            jack = prev is not None and m.get('from_panel') == panel
             if k <= lo or v[k] < MOVE:
                 if not jack:
                     m['flags'].append('no_swing')  # 換板卻沒看到腳在動：多半是骨架沒抓到或腳別判錯
@@ -72,7 +81,8 @@ def measure(steps, fps, t, speed, heel, toe, foot_pad, S_loc, shank_cm, max_swin
                 else:
                     while td < hi_ and v[td] >= MOVE:
                         td += 1
-            m['lit_lag_ms'] = _r((a - td) / fps * 1000, 0)
+            if st.get('lit'):                      # 沒亮燈的步，a 是模型估的踩下時間，不是亮燈
+                m['lit_lag_ms'] = _r((a - td) / fps * 1000, 0)
             # 抬腳高度、路徑的基準線取到「站穩」（著地與亮燈較晚者），著地那幀腳可能還沒完全踩平
             seg = np.arange(take, max(td, a, take + 1) + 1)
             if len(seg) < 2:
@@ -112,7 +122,8 @@ def measure(steps, fps, t, speed, heel, toe, foot_pad, S_loc, shank_cm, max_swin
             slide = None
             if settle is not None and not np.isnan(foot_pad[s][[td, e]]).any():
                 slide = float(np.linalg.norm(foot_pad[s][e] - foot_pad[s][td]))
-            m.update(valid=True, takeoff_frame=int(take), landing_frame=int(td), lit_frame=int(a),
+            m.update(valid=True, takeoff_frame=int(take), landing_frame=int(td),
+                     lit_frame=int(a) if st.get('lit') else None,
                      swing_ms=_r((td - take) / fps * 1000, 0), lift_peak_frame=pk,
                      lift_cm_est=_r(lift_rel * shank_cm, 1), lift_rel=_r(lift_rel),
                      path_est=_r(path), direct=_r(direct),
@@ -120,7 +131,7 @@ def measure(steps, fps, t, speed, heel, toe, foot_pad, S_loc, shank_cm, max_swin
                      lateral_est=_r(lat), peak_speed=_r(float(v[seg].max()), 2),
                      settle_ms=_r(None if settle is None else settle * 1000, 0), slide=_r(slide))
             st['motion'] = m
-            if m['kind'] != 'jack_still':
+            if m['kind'] != 'jack_still' and (st.get('lit') or (direct or 0) >= MIN_MOVE_UNLIT):
                 swings.append(dict(foot=s, t0=_r(t[take]), t1=_r(t[td]), lift=_r(lift_rel), lift_cm=m['lift_cm_est']))
     _flag_outliers(steps)
     return swings
@@ -132,7 +143,7 @@ def _flag_outliers(steps, z_hi=2.5, extra_floor=0.15, lift_floor_cm=3.0):
     for st in steps:
         m = st.get('motion') or {}
         if m.get('valid') and m.get('from_panel'):
-            groups.setdefault((st['foot'], m['from_panel'], st.get('lit')), []).append(st)
+            groups.setdefault((st['foot'], m['from_panel'], st.get('lit') or st.get('panel')), []).append(st)
     lifts = {}
     for st in steps:
         m = st.get('motion') or {}

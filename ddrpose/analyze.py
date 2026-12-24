@@ -1587,7 +1587,7 @@ CAUSE_TXT = {
            'bar_release': 'hand off the bar', 'fast': 'denser than usual'},
 }
 LANGS = ('zh', 'ja', 'en')      # analysis.json 的建議語言；少了某語言的舊檔，伺服器會重新分析
-SCHEMA = 9                      # 輸出格式版本（6：重心警示、BPM、同腳連踩、雙鏡頭重心；7：雙鏡頭時不給重心位置建議；8：腳跟不會被拉過腳尖；9：改成只修顯示方向 steps[].show_vec，分析回到 7）
+SCHEMA = 10                     # 輸出格式版本（6：重心警示、BPM、同腳連踩、雙鏡頭重心；7：雙鏡頭時不給重心位置建議；8：腳跟不會被拉過腳尖；9：改成只修顯示方向 steps[].show_vec，分析回到 7；10：BPM 推估涵蓋 16 分音符、沒亮燈的影片也量每一步的動作與抬腳高度）
 # 後端短標籤的日文／英文（方向、腳的部位）；中文即原字串
 JA = {'左右': '左右', '前後': '前後', '斜向（↖↘）': '斜め（↖↘）', '斜向（↗↙）': '斜め（↗↙）',
       '右': '右', '左': '左', '後': '後ろ', '前': '前',
@@ -1608,6 +1608,10 @@ COM_LOW_NOTE = ('（這支影片看不清楚上半身，重心是用腿和髖部
                 '（この動画では上半身がよく見えないため、重心は脚と股関節から推定しています。数値は参考程度にしてください。）',
                 ' (The upper body is not clearly visible in this video, so the balance point is estimated from the legs '
                 'and hips. Treat these numbers as a rough guide.)')
+LIFT_UNLIT_NOTE = ('（這支影片沒有可用的踏板亮燈，哪一步踩下去是推估的；只算腳有明顯移動的步，數字僅供參考。）',
+                   '（この動画では使えるパネルの光がないため、踏んだタイミングは推定です。足がはっきり動いた歩だけで計算しています。数値は参考程度にしてください。）',
+                   ' (This video has no usable panel lights, so the step times are estimated. Only steps where the foot clearly '
+                   'moved are counted. Treat these numbers as a rough guide.)')
 
 
 def _com_low_conf(A):
@@ -1821,11 +1825,12 @@ def _metrics_and_advice(t, fps, view, steps, swings, com_obs, com_rel, axis, hip
                 M[f'lift_cm_{s}'] = _r(np.median(ls), 1) if ls else None
             lv = _level(med, 'lift_cm')
             L_, R_ = M['lift_cm_L'], M['lift_cm_R']
+            unlit = ('', '', '') if any(s.get('lit') for s in steps) else LIFT_UNLIT_NOTE
             _adv(A, '省力', lv, ('抬腳高度', '足の上げ高さ', 'Foot lift height'),
-                 (f'每次移動腳的抬起高度中位數約 {med:.0f} cm，較高的 10% 約 {p90:.0f} cm（左 {L_} / 右 {R_} cm，以小腿長 {SHANK_CM} cm 換算，估計值）。',
-                  f'足を動かすときの上げ高さは中央値で約 {med:.0f} cm、高い方の 10% で約 {p90:.0f} cm でした（左 {L_} / 右 {R_} cm、すね {SHANK_CM} cm として換算した推定値）。',
+                 (f'每次移動腳的抬起高度中位數約 {med:.0f} cm，較高的 10% 約 {p90:.0f} cm（左 {L_} / 右 {R_} cm，以小腿長 {SHANK_CM} cm 換算，估計值）。' + unlit[0],
+                  f'足を動かすときの上げ高さは中央値で約 {med:.0f} cm、高い方の 10% で約 {p90:.0f} cm でした（左 {L_} / 右 {R_} cm、すね {SHANK_CM} cm として換算した推定値）。' + unlit[1],
                   f'When you move a foot, you lift it about {med:.0f} cm (median), and about {p90:.0f} cm for the highest 10% '
-                  f'(left {L_} / right {R_} cm; estimated with a lower leg length of {SHANK_CM} cm).'),
+                  f'(left {L_} / right {R_} cm; estimated with a lower leg length of {SHANK_CM} cm).' + unlit[2]),
                  ('腳離板 3–5 cm 就夠了。高密度段改用「貼地滑出去」的感覺，而不是抬腿再踩下；腳抬越高，落地越晚，也越累。',
                   'パネルから 3〜5 cm 浮けば十分です。高密度の区間では、脚を上げて踏み下ろすのではなく「床をすべらせて出す」感覚で。'
                   '足を高く上げるほど着地が遅れ、疲れも増えます。',
