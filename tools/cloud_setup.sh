@@ -14,7 +14,7 @@ if [ "$(cat "$STAMP" 2>/dev/null || true)" != "$WANT" ]; then
     if command -v "$c" >/dev/null && "$c" -c 'import sys; sys.exit(not (3, 11) <= sys.version_info[:2] <= (3, 13))'; then PY="$c"; break; fi
   done
   # 雲端沒有螢幕：opencv 換成同版本的 headless，不需要 libGL
-  REQ="$(mktemp)"
+  REQ="$(mktemp)"; trap 'rm -f "$REQ"' EXIT      # 中途失敗也會清掉
   sed 's/^opencv-contrib-python==/opencv-contrib-python-headless==/' requirements.txt > "$REQ"
   if command -v uv >/dev/null; then
     uv venv -q --clear --python "${PY:-3.12}" "$VENV"
@@ -27,7 +27,6 @@ if [ "$(cat "$STAMP" 2>/dev/null || true)" != "$WANT" ]; then
   else
     echo "需要 Python 3.11〜3.13 或 uv" >&2; exit 1
   fi
-  rm -f "$REQ"
   echo "$WANT" > "$STAMP"
 fi
 

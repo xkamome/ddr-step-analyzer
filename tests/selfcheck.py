@@ -1,17 +1,20 @@
-"""不需要任何影片的自我檢查（雲端 session、剛 clone 的電腦都能跑，約 10 秒）。
+"""不需要任何影片的自我檢查（雲端 session、剛 clone 的電腦都能跑；電腦有空時約 10 秒，忙的時候可能要 1 分鐘）。需要 node。
 
   python tests/selfcheck.py            # 全部
-  python tests/selfcheck.py analysis   # 只跑其中一項：i18n / analysis / server
+  python tests/selfcheck.py analysis   # 只跑其中一項：packages / i18n / analysis / server
 
-做三件事：
-  i18n      web/i18n.js 的 zh／ja／en 文字鍵一致、{變數} 一致
+做四件事：
+  packages  骨架擷取用的套件載入得了、ffmpeg 跑得起來（不下載模型、不真的擷取）
+  i18n      網頁的 js 沒有語法錯誤；zh／ja／en 文字鍵一致、{變數} 一致
   analysis  用程式產生的假骨架（已知每一步的時間、腳、箭頭）跑完整分析，和答案比對
-  server    真的把伺服器開在空的資料夾上，走一次網頁會用到的 API
+  server    用 server.py 自己的啟動流程開在暫存資料夾上，走一次網頁會用到的 API
 
 它只能抓「壞掉」，不能證明「變準」：準確度要用本機的真實影片（experiments/），那些是個人資料，不在 repo 裡。
 """
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import shutil
 import socket
@@ -103,10 +106,23 @@ def write_video_dir(d: Path):
     return truth
 
 
+def check_packages():
+    import multipart  # noqa: F401  上傳檔案用
+    import onnxruntime
+    from rtmlib import RTMPose, YOLOX  # noqa: F401  ddrpose/pose.py 在函式裡才 import，平常啟動不會發現少了
+    from ddrpose import pose as P
+    r = subprocess.run([P.ffmpeg_exe(), '-version'], capture_output=True, check=True)
+    return f"onnxruntime {onnxruntime.__version__}、rtmlib、{r.stdout.decode(errors='replace').split(' Copyright')[0]}"
+
+
 def check_i18n():
     node = shutil.which('node')
     if not node:
         raise RuntimeError('找不到 node（i18n 檢查需要）')
+    for f in sorted((ROOT / 'web').glob('*.js')):
+        r = subprocess.run([node, '--check', str(f)], capture_output=True)
+        if r.returncode:
+            raise AssertionError(f"{f.name} 有語法錯誤：{r.stderr.decode('utf-8', 'replace').strip()[-300:]}")
     js = ("const fs=require('fs');const src=fs.readFileSync(process.argv[1],'utf8').split('// 第一次開啟')[0];"
           "process.stdout.write(JSON.stringify(new Function(src+';return {I18N,VAL};')()));")
     r = subprocess.run([node, '-e', js, str(ROOT / 'web' / 'i18n.js')], capture_output=True, check=True)
@@ -154,6 +170,9 @@ def check_analysis():
         raise AssertionError(msg)
     if tuple(saved['langs']) != tuple(A.LANGS):
         raise AssertionError(f"analysis.json 的語言是 {saved['langs']}")
+    empty = [k for k in ('advice', 'metrics', 'tempo') if not saved.get(k)]
+    if empty:
+        raise AssertionError(f'分析結果是空的：{empty}')
     for a in saved['advice']:
         blank = [k for k, v in a.items() if isinstance(v, dict) and set(A.LANGS) & set(v) and not all(v.get(x) for x in A.LANGS)]
         if blank:
@@ -163,6 +182,7 @@ def check_analysis():
 
 def check_server():
     import uvicorn
+    from fastapi.staticfiles import StaticFiles
     import server as srv
     with tempfile.TemporaryDirectory() as tmp:
         data = Path(tmp)
@@ -171,25 +191,50 @@ def check_server():
         with socket.socket() as s:
             s.bind(('127.0.0.1', 0))
             port = s.getsockname()[1]
-        u = uvicorn.Server(uvicorn.Config(srv.app, host='127.0.0.1', port=port, log_level='error'))
-        th = threading.Thread(target=u.run, daemon=True)
-        th.start()
+        # /data 在 import 時就綁到真的 data/，也要改到暫存資料夾
+        next(r for r in srv.app.routes if r.name == 'data').app = StaticFiles(directory=data)
+        srv.PORT = port
+        made, crash = [], []
+
+        class Server(uvicorn.Server):           # 只是為了拿到 main() 建立的伺服器，結束時才關得掉
+            def __init__(self, *a, **k):
+                super().__init__(*a, **k)
+                made.append(self)
+
+        def run():
+            try:
+                srv.main()
+            except BaseException as e:  # noqa: BLE001
+                crash.append(e)
+
+        real, argv = uvicorn.Server, sys.argv
+        uvicorn.Server, sys.argv = Server, ['server.py', '--no-browser', '--no-auto-exit']
+        th = threading.Thread(target=run, daemon=True)
+        with contextlib.redirect_stdout(io.TextIOWrapper(io.BytesIO(), encoding='utf-8')):     # main() 會印啟動訊息
+            th.start()
+            for _ in range(300):
+                if crash or (made and made[0].started):
+                    break
+                time.sleep(0.1)
+        uvicorn.Server, sys.argv = real, argv
+        if crash:
+            raise crash[0]
+        if not (made and made[0].started):
+            raise AssertionError('伺服器 30 秒內沒有啟動')
 
         def get(path, want=200):
             try:
-                with urllib.request.urlopen(f'http://127.0.0.1:{port}{path}', timeout=60) as r:
+                with urllib.request.urlopen(f'http://127.0.0.1:{port}{path}', timeout=180) as r:
                     code, body = r.status, r.read()
             except urllib.error.HTTPError as e:
                 code, body = e.code, e.read()
+            except OSError as e:
+                raise AssertionError(f'{path} 沒有回應：{e}') from e
             if code != want:
                 raise AssertionError(f'{path} 回 {code}（應該是 {want}）：{body[:200]!r}')
             return body
 
         try:
-            for _ in range(100):
-                if u.started:
-                    break
-                time.sleep(0.1)
             page = get('/').decode('utf-8')
             for f in ('app.js', 'i18n.js', 'style.css'):
                 if f not in page:
@@ -200,12 +245,12 @@ def check_server():
             n = len(json.loads(get('/api/videos/synthetic/analysis'))['steps'])
             get('/api/videos/no-such-video/analysis', 404)
         finally:
-            u.should_exit = True
+            made[0].should_exit = True
             th.join(10)
     return f'首頁、清單、分析（{n} 步）、404 都正常'
 
 
-CHECKS = {'i18n': check_i18n, 'analysis': check_analysis, 'server': check_server}
+CHECKS = {'packages': check_packages, 'i18n': check_i18n, 'analysis': check_analysis, 'server': check_server}
 
 if __name__ == '__main__':
     names = sys.argv[1:] or list(CHECKS)

@@ -20,13 +20,14 @@ bash tools/cloud_setup.sh
 "$LOCALAPPDATA/ddr-pose/venv/Scripts/python.exe" tests/selfcheck.py
 ```
 
-三行都要是 `PASS`。可以只跑一項：`selfcheck.py i18n`、`analysis`、`server`。
+四行都要是 `PASS`。可以只跑一項：`selfcheck.py packages`、`i18n`、`analysis`、`server`。
 
 | 檢查 | 抓得到 | 抓不到 |
 |---|---|---|
-| i18n | 三語文字鍵或 `{變數}` 不一致 | 翻譯好不好 |
-| analysis | 分析當掉、步數／箭頭／左右腳大幅跑掉 | 準確度小幅變差、有亮燈的影片、雙鏡頭 |
-| server | 伺服器起不來、主要 API 壞掉 | 畫面排版、上傳、校正操作 |
+| packages | 套件少裝或載入失敗、ffmpeg 跑不起來 | 真的擷取骨架（要模型和影片） |
+| i18n | js 語法錯誤、三語文字鍵或 `{變數}` 不一致 | 執行時才會出現的 js 錯誤、翻譯好不好 |
+| analysis | 分析當掉、步數／箭頭／左右腳大幅跑掉、建議或指標整個是空的 | 準確度小幅變差、重心和指標的數值對不對、有亮燈的影片、雙鏡頭 |
+| server | `server.py` 啟動不了、主要 API 壞掉 | 畫面排版、上傳、校正操作 |
 
 ## 2. 改了分析邏輯（ddrpose/）
 
