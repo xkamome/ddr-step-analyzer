@@ -143,11 +143,13 @@ def make_preview(video: str | Path, out_dir: str | Path):
     """轉成瀏覽器可播的 H.264 mp4（旋轉燒進畫面、保留原時間戳）。"""
     import subprocess
     out = Path(out_dir) / 'preview.mp4'
+    tmp = out.with_name('preview.tmp.mp4')          # 先寫暫存檔，轉完才改名：中途當機不會留下壞掉的預覽檔
     cmd = [ffmpeg_exe(), '-v', 'error', '-y', '-i', str(video), '-map', '0:v:0',
            '-vf', "scale='if(gt(iw,ih),1280,-2)':'if(gt(iw,ih),-2,1280)'",
            '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '24', '-pix_fmt', 'yuv420p',
-           '-fps_mode', 'passthrough', '-map', '0:a:0?', '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', str(out)]
+           '-fps_mode', 'passthrough', '-map', '0:a:0?', '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', str(tmp)]
     subprocess.run(cmd, check=True)
+    tmp.replace(out)
     return out
 
 

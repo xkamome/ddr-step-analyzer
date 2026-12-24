@@ -20,6 +20,7 @@ const S = { list: [], id: null, A: null, fi: 0, layers: { skel: 1, com: 1, grid:
   win: 8, showAll: true, calib: null, drag: null, dirty: true, poll: null, ev: null, rot: {} };
 const esc = s => String(s ?? '').replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);
 const L = x => (x && typeof x === 'object') ? (x[LANG] ?? x.ja ?? x.zh) : x;    // 後端多語文字 {zh, ja, en}
+const errText = async r => L((await r.json().catch(() => ({}))).detail);          // 伺服器的錯誤訊息；不是 JSON（例如 500）就沒有
 const dirTxt = x => t('dir', { x: tv(x) });
 const stepAt = (s, i) => S.A.steps.find(x => x.foot === s && x.frame <= i && x.end >= i);
 
@@ -27,14 +28,20 @@ const stepAt = (s, i) => S.A.steps.find(x => x.foot === s && x.frame <= i && x.e
 async function loadList(keep = true) {
   const prev = Object.fromEntries((S.list || []).map(v => [v.id, v.status]));
   const r = await fetch('/api/videos'); S.list = await r.json();
+  const cur = S.id;
   renderList(keep);
   // 開著的主影片：它的側面鏡頭剛分析完 → 重新載入（主影片會改用雙鏡頭重心）
   const me = S.list.find(v => v.id === S.id), sid = me && me.pair && me.pair.side;
-  if (sid && prev[sid] && prev[sid] !== 'done' && (S.list.find(v => v.id === sid) || {}).status === 'done') openVideo(S.id);
-  else renderPair();
+  // （或它自己等到了 Colab 的結果）。校正到一半先不要動，等校正結束再載入，不然還沒套用的點會不見。
+  const fresh = id => prev[id] && prev[id] !== 'done' && (S.list.find(v => v.id === id) || {}).status === 'done';
+  const reopen = S.id === cur && (fresh(cur) || fresh(sid));
+  if (reopen && !S.calib) openVideo(S.id);
+  else { if (reopen) S.reopen = true; renderPair(); }
   const busy = S.list.some(v => !['done', 'error', 'colab'].includes(v.status));
   clearTimeout(S.poll); if (busy) S.poll = setTimeout(() => loadList(), 3000);
 }
+// 在等 Colab 結果（或結果上傳後分析失敗，可以重傳）
+const colabOpen = v => !!v && v.pose === 'colab' && !!v.video && ['colab', 'error'].includes(v.status);
 const statusText = v => t('st.' + v.status) + (v.progress ? ` ${Math.round(v.progress * 100)}%` : '') +
   (v.eta ? t('st.eta', { m: Math.ceil(v.eta / 60) }) : '');
 function renderList(keep = true) {
@@ -43,7 +50,7 @@ function renderList(keep = true) {
   for (const v of S.list) {
     const o = document.createElement('option'); o.value = v.id;
     const st = v.status === 'done' ? '' : v.status === 'error' ? t('st.error') : t('paren', { x: statusText(v) });
-    o.textContent = (v.pair && v.pair.role === 'side' ? t('list.side') : '') + (v.name || v.id) + st; o.disabled = v.status !== 'done';
+    o.textContent = (v.pair && v.pair.role === 'side' ? t('list.side') : '') + (v.name || v.id) + st; o.disabled = v.status !== 'done' && !(colabOpen(v) && !v.pair);
     sel.appendChild(o);
   }
   const target = cur && S.list.find(v => v.id === cur) ? cur : (S.list.find(v => v.status === 'done') || {}).id;
@@ -52,11 +59,20 @@ function renderList(keep = true) {
 $('#videoSel').onchange = e => openVideo(e.target.value);
 
 async function openVideo(id) {
-  S.id = id; S.A = null; S.calib = null; S.ev = null; setCalibUI(false); setOptsUI(); renderPair();
+  S.id = id; S.A = null; S.calib = null; S.ev = null; S.reopen = false; setCalibUI(false); setOptsUI(); renderPair();
   $('#empty').textContent = t('loading'); $('#empty').hidden = false;
   const r = await fetch(`/api/videos/${id}/analysis`);
-  if (!r.ok) { $('#empty').textContent = L((await r.json()).detail) || t('load.fail'); return; }
-  setAnalysis(await r.json());
+  if (!r.ok) {
+    const msg = await errText(r) || t('load.fail');
+    if (S.id !== id) return;
+    $('#empty').textContent = msg; video.removeAttribute('src'); video.load();
+    // 不要留著上一支影片的結果
+    ['#badges', '#nowInfo', '#tab-advice', '#tab-events', '#tab-runs', '#tab-steps', '#tab-metrics'].forEach(s => $(s).innerHTML = '');
+    return;
+  }
+  const A = await r.json();
+  if (S.id !== id) return;                               // 等待時已經換到別支影片
+  setAnalysis(A);
   video.src = `/data/${id}/preview.mp4`;
   video.playbackRate = +$('#rate').value;
 }
@@ -188,7 +204,7 @@ function drawShoe(g, P, pose, foot, Lf, { alpha = 0.85, heelUp = false, outline 
   }
 }
 function renderAll() {
-  if (!S.A) return;
+  if (!S.A) { renderPair(); return; }
   const A = S.A, v = A.view, b = [];
   b.push(v.mode === 'homography' ? [t('b.homo')] : v.mode === 'side' ? [t('b.side'), 1] : [t('b.none'), 1]);
   b.push([{ manual: t('b.manual'), 'auto-glow': t('b.glow'), 'auto-feet': t('b.feet') }[A.calibration.source] || t('b.nocal'),
@@ -1066,7 +1082,7 @@ overlay.addEventListener('wheel', e => {
   Z.k = k; Z.x = k === 1 ? 0 : cx - lx * k; Z.y = k === 1 ? 0 : cy - ly * k; applyZoom();
 }, { passive: false });
 overlay.addEventListener('dblclick', () => { Z.k = 1; Z.x = Z.y = 0; applyZoom(); });
-$('#calibCancel').onclick = () => { S.calib = null; setCalibUI(false); setClickPrompt(); redraw(); };
+$('#calibCancel').onclick = () => { S.calib = null; setCalibUI(false); setClickPrompt(); redraw(); if (S.reopen) openVideo(S.id); };
 $('#calibApply').onclick = async () => {
   if (S.calib.pick) return;                              // 對應點還沒按「完成」
   const Hc = homog(PAD_CORNERS, S.calib.C), points = {};
@@ -1076,10 +1092,12 @@ $('#calibApply').onclick = async () => {
   $('#calibApply').textContent = t('calib.apply');
   if (!r.ok) { alert(t('calib.fail') + (L((await r.json()).detail) || r.status)); return; }
   S.calib = null; S.ev = null; setCalibUI(false); setAnalysis(await r.json());
+  if (S.reopen) openVideo(S.id);
 };
 $('#calibReset').onclick = async () => {
   const r = await fetch(`/api/videos/${S.id}/calibration`, { method: 'DELETE' });
   S.calib = null; S.ev = null; setCalibUI(false); if (r.ok) setAnalysis(await r.json());
+  if (S.reopen) openVideo(S.id);
 };
 
 // ───────── 新增影片 ─────────
@@ -1142,7 +1160,7 @@ async function loadPick() {
     const pk = AD.pick = { img, keys, rects: {}, active: null, drag: null, path, mode: m };
     const r = await fetch(`/api/layouts?w=${img.naturalWidth}&h=${img.naturalHeight}`);
     const lay = r.ok ? await r.json() : null;
-    if (lay) keys.forEach(k => { if (lay[k]) pk.rects[k] = lay[k]; });
+    if (lay) keys.forEach(k => { const b = lay[k] && inFrame(lay[k], img.naturalWidth, img.naturalHeight); if (b) pk.rects[k] = b; });
     pk.active = keys.find(k => !pk.rects[k]) || null;
     pickHint(); pickDraw();
   } catch (e) { $('#addErr').textContent = t('dlg.frameFail') + String(e.message || e); }
@@ -1169,7 +1187,15 @@ function pickDraw() {
     g.fillStyle = PICK_COL[k]; g.fillText(t('dlg.rect.' + k), r[0] + 8, r[1] + 6);
   }
 }
-const pickXY = e => { const cv = $('#pickCanvas'), b = cv.getBoundingClientRect(); return [(e.clientX - b.left) / b.width * cv.width, (e.clientY - b.top) / b.height * cv.height]; };
+// 拖到畫面外就停在邊上：框超出畫面會裁到別的地方
+const pickXY = e => {
+  const cv = $('#pickCanvas'), b = cv.getBoundingClientRect(), at = (v, n) => Math.round(Math.min(1, Math.max(0, v)) * n);
+  return [at((e.clientX - b.left) / b.width, cv.width), at((e.clientY - b.top) / b.height, cv.height)];
+};
+function inFrame([x, y, w, h], W, H) {                   // 舊版記住的排版可能超出畫面
+  const x0 = Math.max(0, x), y0 = Math.max(0, y), x1 = Math.min(W, x + w), y1 = Math.min(H, y + h);
+  return x1 - x0 >= 64 && y1 - y0 >= 64 ? [x0, y0, x1 - x0, y1 - y0] : null;
+}
 $('#pickCanvas').onpointerdown = e => {
   const pk = AD.pick; if (!pk || !pk.active) return;
   pk.drag = pickXY(e); $('#pickCanvas').setPointerCapture(e.pointerId);
@@ -1177,7 +1203,7 @@ $('#pickCanvas').onpointerdown = e => {
 $('#pickCanvas').onpointermove = e => {
   const pk = AD.pick; if (!pk || !pk.drag) return;
   const [x0, y0] = pk.drag, [x1, y1] = pickXY(e);
-  pk.rects[pk.active] = [Math.min(x0, x1), Math.min(y0, y1), Math.abs(x1 - x0), Math.abs(y1 - y0)].map(Math.round);
+  pk.rects[pk.active] = [Math.min(x0, x1), Math.min(y0, y1), Math.abs(x1 - x0), Math.abs(y1 - y0)];
   pickDraw();
 };
 $('#pickCanvas').onpointerup = () => {
@@ -1232,7 +1258,13 @@ const jobOf = id => (S.list || []).find(v => v.id === id);
 const HAS_PREVIEW = ['pose', 'analyze', 'done', 'colab'];
 function renderPair() {
   const bar = $('#pairBar'), A = S.A, me = jobOf(S.id), pair = me && me.pair;
-  if (!A || !me) { bar.hidden = true; setupSideVideo(); return; }
+  const alone = colabOpen(me) && !pair;                  // 解除配對後還在等 Colab：沒有分析結果，但要能上傳
+  if (!me || (!A && !alone)) { bar.hidden = true; setupSideVideo(); return; }
+  const colabUI = id => `<a href="/api/videos/${id}/colab/notebook" download><button type="button">${t('pair.nb')}</button></a>
+        <a href="/api/videos/${id}/colab/data" download><button type="button">${t('pair.data')}</button></a>
+        <button id="pairUp">${t('pair.up')}</button><input type="file" id="pairUpFile" accept=".zip" hidden>
+        <span class="hint">${t('pair.colabHelp')}</span>`;
+  const colabMsg = v => v.status === 'error' ? t('pair.sideErr', { e: esc(v.error || '') }) : t('pair.colabWait');
   let h = '';
   if (pair && pair.role === 'side') {
     const mj = jobOf(pair.main);
@@ -1241,12 +1273,8 @@ function renderPair() {
   } else if (pair && pair.side) {
     const sj = jobOf(pair.side) || {}, P = A.view.pair, pct = x => x == null ? '-' : Math.round(x * 100);
     h = `<b>${t('pair.title')}</b>`;
-    if (sj.status === 'colab') {
-      h += `<span class="warn">${t('pair.colabWait')}</span>
-        <a href="/api/videos/${pair.side}/colab/notebook" download><button type="button">${t('pair.nb')}</button></a>
-        <a href="/api/videos/${pair.side}/colab/data" download><button type="button">${t('pair.data')}</button></a>
-        <button id="pairUp">${t('pair.up')}</button><input type="file" id="pairUpFile" accept=".zip" hidden>
-        <span class="hint">${t('pair.colabHelp')}</span>`;
+    if (colabOpen(sj)) {
+      h += `<span class="warn">${colabMsg(sj)}</span>${colabUI(pair.side)}`;
     } else if (sj.status === 'error') {
       h += `<span class="warn">${t('pair.sideErr', { e: esc(sj.error || '') })}</span>`;
     } else if (sj.status && sj.status !== 'done') {
@@ -1258,6 +1286,8 @@ function renderPair() {
     }
     if (HAS_PREVIEW.includes(sj.status)) h += `<label><input type="checkbox" id="pairShow"${S.showSide ? ' checked' : ''}> ${t('pair.show')}</label>`;
     h += `<button id="pairRemove">${t('pair.remove')}</button>`;
+  } else if (alone) {
+    h = `<span class="warn">${colabMsg(me)}</span>${colabUI(me.id)}`;
   } else {
     h = `<button id="pairAdd">${t('pair.add')}</button><span class="hint">${t('pair.addHint')}</span>`;
   }
@@ -1277,9 +1307,9 @@ function renderPair() {
     const f = up.files[0]; if (!f) return;
     const fd = new FormData(); fd.append('file', f);
     $('#pairUp').disabled = true; $('#pairUp').textContent = t('pair.uploading');
-    const r = await fetch(`/api/videos/${pair.side}/colab/result`, { method: 'POST', body: fd });
-    if (!r.ok) alert(L((await r.json()).detail) || t('dlg.fail'));
-    await loadList(); openVideo(S.id);
+    const r = await fetch(`/api/videos/${alone ? me.id : pair.side}/colab/result`, { method: 'POST', body: fd });
+    if (!r.ok) alert(await errText(r) || t('dlg.fail'));
+    await loadList();                                     // 分析完成的話會自己重新載入影片
   };
   const sh = $('#pairShow'); if (sh) sh.onchange = () => { S.showSide = sh.checked; setupSideVideo(); };
   setupSideVideo();
