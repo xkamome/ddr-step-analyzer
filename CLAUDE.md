@@ -51,6 +51,14 @@
 - 改完要給別人用：`make_package.bat`，並同步更新 `はじめにお読みください.txt` 與 `README_FIRST.txt`。
 - `data/`（影片、分析結果）是個人資料，不進 git；也不要未經同意改使用者影片的 `calib.json`。
 
+## 雲端 session（Claude Code on the web，Linux）
+- 開工先跑 `bash tools/cloud_setup.sh`（約 1 分鐘），Python 在 `~/.venvs/ddr/bin/python`。改完照 `.claude/skills/verify` 驗證（`tests/selfcheck.py`，不需要影片）。
+- **做得到**：改程式、介面與三語文字、伺服器 API、文件、自我檢查。
+- **做不到，留給本機**：準確度比較（真實影片是個人資料，不在 repo）、Windows 安裝與打包（`setup.ps1`、`.bat`）、`experiments/` 大部分的腳本。
+- 骨架擷取要先下載模型（`tools/cloud_setup.sh models`），環境的允許網域要加 `download.openmmlab.com`；沒有 GPU，很慢，非必要不要在雲端做。
+- 這是**公開 repo**：影片、分析結果、影片名稱、本機路徑、個人資料都不要 commit。
+- 開 PR 就好，不要自己 merge。
+
 ## 待辦／想法
 - 影片與俯視圖「對齊」：使用者提過，但還沒確認是版面並排、方向旋轉，還是放進黑邊。
 - 網頁版（瀏覽器內推論、影片不上傳）：只做過可行性分析（onnxruntime-web＋Pyodide/JS），建議先做 12 秒片段的速度測試。

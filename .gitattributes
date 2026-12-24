@@ -2,3 +2,5 @@
 *.bat text eol=crlf
 *.ps1 text eol=crlf
 *.txt text eol=crlf
+# Linux（雲端 session）的腳本必須是 LF
+*.sh text eol=lf
